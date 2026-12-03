@@ -2,51 +2,58 @@
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8">
-  <title>Assistente Q-Bank & Pacer</title>
+  <title>Assistente Q-Bank, Pacer & Qbankly Automator</title>
   <style>
     * { box-sizing: border-box; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
-      width: 440px;
+    html, body {
       margin: 0;
       padding: 0;
       background: #f8fafc;
       color: #0f172a;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
       font-size: 12px;
       line-height: 1.4;
       overflow-x: hidden;
       user-select: none;
     }
+    body {
+      width: 460px;
+      min-width: 340px;
+      max-width: 100vw;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
 
     /* Top Brand Header */
     .app-header {
-      background: linear-gradient(135deg, #1e40af 0%, #2563eb 100%);
+      background: linear-gradient(135deg, #0f172a 0%, #1e40af 100%);
       color: white;
-      padding: 12px 16px;
+      padding: 11px 14px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      box-shadow: 0 2px 4px rgba(0,0,0,0.06);
+      box-shadow: 0 2px 4px rgba(0,0,0,0.08);
     }
     .brand-left {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 9px;
     }
     .brand-icon {
       width: 30px;
       height: 30px;
-      background: rgba(255,255,255,0.2);
+      background: rgba(255,255,255,0.18);
       border: 1px solid rgba(255,255,255,0.3);
       border-radius: 8px;
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 16px;
+      font-size: 15px;
     }
     .brand-text h1 {
       margin: 0;
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 800;
       letter-spacing: -0.01em;
       line-height: 1.2;
@@ -59,7 +66,7 @@
     .brand-right {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
     }
     .badge-version {
       background: rgba(255,255,255,0.18);
@@ -75,8 +82,9 @@
       border-radius: 6px;
       color: white;
       cursor: pointer;
-      font-size: 13px;
-      padding: 3px 6px;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 7px;
       transition: all 0.15s;
     }
     .btn-header-sound:hover {
@@ -86,18 +94,18 @@
     /* Tab Navigation */
     .nav-tabs {
       display: flex;
-      gap: 4px;
-      padding: 6px 10px;
+      gap: 3px;
+      padding: 6px 8px;
       background: #ffffff;
       border-bottom: 1px solid #e2e8f0;
     }
     .nav-tab-btn {
       flex: 1;
-      padding: 7px 4px;
+      padding: 6px 3px;
       border: none;
       background: transparent;
-      border-radius: 8px;
-      font-size: 11px;
+      border-radius: 7px;
+      font-size: 10.5px;
       font-weight: 700;
       color: #64748b;
       cursor: pointer;
@@ -105,7 +113,8 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      gap: 5px;
+      gap: 3px;
+      white-space: nowrap;
     }
     .nav-tab-btn:hover {
       background: #f1f5f9;
@@ -114,17 +123,18 @@
     .nav-tab-btn.active {
       background: #eff6ff;
       color: #2563eb;
-      box-shadow: 0 1px 2px rgba(37,99,235,0.06);
+      box-shadow: 0 1px 2px rgba(37,99,235,0.08);
     }
 
     /* Content Area */
     .tab-content {
       display: none;
-      padding: 12px;
+      padding: 10px 12px;
       flex-direction: column;
-      gap: 12px;
-      max-height: 520px;
+      gap: 10px;
+      flex: 1;
       overflow-y: auto;
+      max-height: 540px;
     }
     .tab-content.active {
       display: flex;
@@ -135,7 +145,7 @@
       background: #ffffff;
       border: 1px solid #e2e8f0;
       border-radius: 12px;
-      padding: 12px;
+      padding: 11px;
       box-shadow: 0 1px 3px rgba(0,0,0,0.02);
     }
     .card-header {
@@ -146,7 +156,7 @@
       align-items: center;
       justify-content: space-between;
       margin-bottom: 8px;
-      padding-bottom: 4px;
+      padding-bottom: 5px;
       border-bottom: 1px solid #f1f5f9;
     }
 
@@ -159,7 +169,6 @@
     .form-group {
       flex: 1;
       display: flex;
-      flex-col: column;
       flex-direction: column;
       gap: 3px;
     }
@@ -168,7 +177,7 @@
       font-weight: 700;
       color: #475569;
     }
-    input[type="number"], input[type="text"], select {
+    input[type="number"], input[type="text"], select, textarea {
       width: 100%;
       padding: 6px 8px;
       border: 1px solid #cbd5e1;
@@ -178,13 +187,134 @@
       background: #ffffff;
       outline: none;
       transition: border-color 0.15s;
+      font-family: inherit;
     }
-    input[type="number"]:focus, input[type="text"]:focus, select:focus {
+    input[type="number"]:focus, input[type="text"]:focus, select:focus, textarea:focus {
       border-color: #2563eb;
       box-shadow: 0 0 0 2px rgba(37,99,235,0.1);
     }
 
-    /* Mode Selection Cards (Exact Site Pattern) */
+    /* Buttons */
+    .btn-primary {
+      width: 100%;
+      padding: 9px 12px;
+      background: #2563eb;
+      color: white;
+      border: none;
+      border-radius: 9px;
+      font-size: 11.5px;
+      font-weight: 800;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      box-shadow: 0 1px 3px rgba(37,99,235,0.25);
+      transition: all 0.15s;
+    }
+    .btn-primary:hover {
+      background: #1d4ed8;
+    }
+    .btn-primary:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+    .btn-secondary {
+      padding: 7px 10px;
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      color: #334155;
+      border-radius: 8px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      transition: all 0.15s;
+    }
+    .btn-secondary:hover {
+      background: #e2e8f0;
+      color: #0f172a;
+    }
+
+    /* Filter Pills */
+    .filter-pills {
+      display: flex;
+      gap: 4px;
+      margin-bottom: 8px;
+    }
+    .filter-pill {
+      flex: 1;
+      padding: 5px 6px;
+      border-radius: 7px;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      color: #475569;
+      font-size: 10px;
+      font-weight: 700;
+      cursor: pointer;
+      text-align: center;
+      transition: all 0.15s;
+    }
+    .filter-pill.active {
+      background: #1e40af;
+      color: #ffffff;
+      border-color: #1e40af;
+    }
+
+    /* Question List in Captura & Fila */
+    .q-list-container {
+      max-height: 195px;
+      overflow-y: auto;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      background: #f8fafc;
+      divide-y: 1px solid #e2e8f0;
+    }
+    .q-list-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 10.5px;
+      background: #ffffff;
+      cursor: pointer;
+    }
+    .q-list-item:last-child {
+      border-bottom: none;
+    }
+    .q-list-item:hover {
+      background: #f1f5f9;
+    }
+    .q-badge-ok {
+      background: #dcfce7;
+      color: #166534;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-weight: 800;
+      font-size: 9px;
+    }
+    .q-badge-err {
+      background: #fee2e2;
+      color: #991b1b;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-weight: 800;
+      font-size: 9px;
+    }
+    .q-badge-fav {
+      background: #fef3c7;
+      color: #92400e;
+      padding: 1px 4px;
+      border-radius: 4px;
+      font-weight: 800;
+      font-size: 9px;
+    }
+
+    /* Mode Selection Cards */
     .mode-cards-grid {
       display: grid;
       grid-template-columns: 1fr 1fr 1fr;
@@ -216,20 +346,15 @@
       color: #0f172a;
       line-height: 1.2;
     }
-    .mode-card-btn.active .mode-card-title {
-      color: #1e40af;
-    }
+    .mode-card-btn.active .mode-card-title { color: #1e40af; }
     .mode-card-desc {
       font-size: 9px;
       color: #64748b;
       margin-top: 3px;
       line-height: 1.2;
     }
-    .mode-card-btn.active .mode-card-desc {
-      color: #2563eb;
-    }
+    .mode-card-btn.active .mode-card-desc { color: #2563eb; }
 
-    /* Pomodoro Sub-config */
     .pomodoro-config-box {
       background: #f8fafc;
       border: 1px solid #e2e8f0;
@@ -238,55 +363,12 @@
       margin-bottom: 8px;
     }
 
-    /* Buttons */
-    .btn-primary {
-      width: 100%;
-      padding: 10px;
-      background: #2563eb;
-      color: white;
-      border: none;
-      border-radius: 10px;
-      font-size: 12px;
-      font-weight: 800;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      box-shadow: 0 1px 3px rgba(37,99,235,0.25);
-      transition: all 0.15s;
-    }
-    .btn-primary:hover {
-      background: #1d4ed8;
-    }
-    .btn-secondary {
-      padding: 7px 10px;
-      background: #f1f5f9;
-      border: 1px solid #cbd5e1;
-      color: #334155;
-      border-radius: 8px;
-      font-size: 11px;
-      font-weight: 700;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 4px;
-      transition: all 0.15s;
-    }
-    .btn-secondary:hover {
-      background: #e2e8f0;
-      color: #0f172a;
-    }
-
-    /* ACTIVE PACER DISPLAY (Exact Match to QuestionPacer.tsx) */
+    /* Pacer Active */
     .pacer-active-container {
       display: flex;
       flex-direction: column;
       gap: 10px;
     }
-
-    /* Pomodoro Active Cycle Card */
     .cycle-active-card {
       border-radius: 12px;
       padding: 10px 12px;
@@ -296,48 +378,26 @@
       gap: 10px;
       border: 1px solid;
     }
-    .cycle-study {
-      background: #eff6ff;
-      border-color: #bfdbfe;
-    }
-    .cycle-rest {
-      background: #ecfdf5;
-      border-color: #a7f3d0;
-    }
-    .cycle-left {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
+    .cycle-study { background: #eff6ff; border-color: #bfdbfe; }
+    .cycle-rest { background: #ecfdf5; border-color: #a7f3d0; }
+    .cycle-left { display: flex; align-items: center; gap: 10px; }
     .cycle-icon {
-      width: 36px;
-      height: 36px;
-      border-radius: 50%;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 18px;
-      color: white;
+      width: 36px; height: 36px; border-radius: 50%;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 18px; color: white;
     }
     .cycle-study .cycle-icon { background: #2563eb; }
     .cycle-rest .cycle-icon { background: #059669; }
     .cycle-meta {
-      font-size: 10px;
-      font-weight: 800;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: #64748b;
+      font-size: 10px; font-weight: 800; text-transform: uppercase;
+      letter-spacing: 0.05em; color: #64748b;
     }
     .cycle-timer-digit {
-      font-size: 24px;
-      font-weight: 900;
-      font-variant-numeric: tabular-nums;
-      line-height: 1;
+      font-size: 24px; font-weight: 900; font-variant-numeric: tabular-nums; line-height: 1;
     }
     .cycle-study .cycle-timer-digit { color: #1e40af; }
     .cycle-rest .cycle-timer-digit { color: #065f46; }
 
-    /* Active Question Hero Card */
     .q-hero-card {
       background: #ffffff;
       border: 1px solid #cbd5e1;
@@ -348,220 +408,86 @@
       box-shadow: 0 1px 3px rgba(0,0,0,0.04);
     }
     .q-badge-adaptive {
-      display: inline-block;
-      padding: 2px 8px;
-      border-radius: 999px;
-      background: #fef3c7;
-      color: #b45309;
-      font-size: 9px;
-      font-weight: 800;
-      text-transform: uppercase;
-      margin-bottom: 4px;
+      display: inline-block; padding: 2px 8px; border-radius: 999px;
+      background: #fef3c7; color: #b45309; font-size: 9px; font-weight: 800;
+      text-transform: uppercase; margin-bottom: 4px;
     }
     .q-badge-paused {
-      display: inline-block;
-      padding: 2px 8px;
-      border-radius: 999px;
-      background: #f1f5f9;
-      color: #475569;
-      font-size: 9px;
-      font-weight: 800;
-      text-transform: uppercase;
-      margin-bottom: 4px;
+      display: inline-block; padding: 2px 8px; border-radius: 999px;
+      background: #f1f5f9; color: #475569; font-size: 9px; font-weight: 800;
+      text-transform: uppercase; margin-bottom: 4px;
     }
     .q-counter-label {
-      font-size: 10px;
-      font-weight: 800;
-      color: #64748b;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
+      font-size: 10px; font-weight: 800; color: #64748b;
+      text-transform: uppercase; letter-spacing: 0.05em;
     }
     .q-timer-digit {
-      font-size: 48px;
-      font-weight: 900;
-      font-variant-numeric: tabular-nums;
-      letter-spacing: -0.03em;
-      line-height: 1;
-      margin: 4px 0;
-      color: #0f172a;
+      font-size: 48px; font-weight: 900; font-variant-numeric: tabular-nums;
+      letter-spacing: -0.03em; line-height: 1; margin: 4px 0; color: #0f172a;
     }
-    .q-timer-overtime {
-      color: #dc2626 !important;
-      animation: pulse 1s infinite;
-    }
-    .q-alarm-label {
-      font-size: 11px;
-      font-weight: 600;
-      color: #64748b;
-    }
+    .q-timer-overtime { color: #dc2626 !important; }
+    .q-alarm-label { font-size: 11px; font-weight: 600; color: #64748b; }
 
-    /* Stats Grid */
-    .pacer-stats-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 6px;
-    }
+    .pacer-stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
     .stat-card {
-      background: #ffffff;
-      border: 1px solid #e2e8f0;
-      border-radius: 10px;
-      padding: 8px 10px;
+      background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 10px;
     }
     .stat-card-label {
-      font-size: 9px;
-      font-weight: 800;
-      text-transform: uppercase;
-      color: #64748b;
-      letter-spacing: 0.04em;
+      font-size: 9px; font-weight: 800; text-transform: uppercase;
+      color: #64748b; letter-spacing: 0.04em;
     }
     .stat-card-val {
-      font-size: 18px;
-      font-weight: 900;
-      font-variant-numeric: tabular-nums;
-      margin-top: 2px;
-      color: #0f172a;
+      font-size: 18px; font-weight: 900; font-variant-numeric: tabular-nums;
+      margin-top: 2px; color: #0f172a;
     }
-    .stat-card-sub {
-      font-size: 9px;
-      color: #94a3b8;
-    }
+    .stat-card-sub { font-size: 9px; color: #94a3b8; }
 
-    /* Global Pace Diff Banner */
     .global-pace-banner {
-      border-radius: 10px;
-      padding: 8px 12px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      border: 1px solid;
+      border-radius: 10px; padding: 8px 12px; display: flex;
+      align-items: center; justify-content: space-between; border: 1px solid;
     }
-    .pace-ahead {
-      background: #ecfdf5;
-      border-color: #a7f3d0;
-      color: #065f46;
-    }
-    .pace-behind {
-      background: #fff1f2;
-      border-color: #fecdd3;
-      color: #9f1239;
-    }
-    .pace-banner-title {
-      font-size: 9px;
-      font-weight: 800;
-      text-transform: uppercase;
-    }
-    .pace-banner-val {
-      font-size: 14px;
-      font-weight: 900;
-    }
+    .pace-ahead { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
+    .pace-behind { background: #fff1f2; border-color: #fecdd3; color: #9f1239; }
+    .pace-banner-title { font-size: 9px; font-weight: 800; text-transform: uppercase; }
+    .pace-banner-val { font-size: 14px; font-weight: 900; }
+    .pacer-action-row { display: grid; grid-template-columns: 1fr 1.5fr 1fr 1fr; gap: 5px; }
 
-    /* Pacer Action Row */
-    .pacer-action-row {
-      display: grid;
-      grid-template-columns: 1fr 1.5fr 1fr 1fr;
-      gap: 5px;
-    }
-
-    /* Open in Site Button */
     .site-connect-box {
-      background: #f8fafc;
-      border: 1px solid #e2e8f0;
-      border-radius: 10px;
-      padding: 8px 10px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
+      background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px;
+      padding: 8px 10px; display: flex; align-items: center; justify-content: space-between;
     }
 
-    /* Voice Action Buttons Grid */
-    .voice-action-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 5px;
-      margin-bottom: 8px;
-    }
+    .voice-action-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-bottom: 8px; }
     .btn-action-test {
-      padding: 6px 8px;
-      background: #ffffff;
-      border: 1px solid #cbd5e1;
-      border-radius: 8px;
-      font-size: 10px;
-      font-weight: 700;
-      color: #334155;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      transition: all 0.15s;
+      padding: 6px 8px; background: #ffffff; border: 1px solid #cbd5e1;
+      border-radius: 8px; font-size: 10px; font-weight: 700; color: #334155;
+      cursor: pointer; display: flex; align-items: center; gap: 5px; transition: all 0.15s;
     }
-    .btn-action-test:hover {
-      background: #eff6ff;
-      border-color: #3b82f6;
-      color: #1d4ed8;
-    }
+    .btn-action-test:hover { background: #eff6ff; border-color: #3b82f6; color: #1d4ed8; }
 
-    /* Voice Command Customization Rows */
     .voice-cmd-row {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 4px 0;
-      border-bottom: 1px solid #f1f5f9;
+      display: flex; align-items: center; gap: 6px; padding: 4px 0; border-bottom: 1px solid #f1f5f9;
     }
-    .voice-cmd-row:last-child {
-      border-bottom: none;
-    }
-    .voice-cmd-label {
-      width: 130px;
-      font-size: 10px;
-      font-weight: 700;
-      color: #334155;
-      flex-shrink: 0;
-    }
-    .voice-cmd-input {
-      flex: 1;
-      font-size: 10px !important;
-      padding: 4px 6px !important;
-    }
+    .voice-cmd-row:last-child { border-bottom: none; }
+    .voice-cmd-label { width: 130px; font-size: 10px; font-weight: 700; color: #334155; flex-shrink: 0; }
+    .voice-cmd-input { flex: 1; font-size: 10px !important; padding: 4px 6px !important; }
     .btn-mini-play {
-      padding: 4px 6px;
-      background: #f1f5f9;
-      border: 1px solid #cbd5e1;
-      border-radius: 6px;
-      cursor: pointer;
-      font-size: 10px;
-      flex-shrink: 0;
+      padding: 4px 6px; background: #f1f5f9; border: 1px solid #cbd5e1;
+      border-radius: 6px; cursor: pointer; font-size: 10px; flex-shrink: 0;
     }
-    .btn-mini-play:hover {
-      background: #e2e8f0;
-    }
+    .btn-mini-play:hover { background: #e2e8f0; }
 
-    /* Shortcuts Table */
     .shortcut-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 4px 0;
-      border-bottom: 1px solid #f1f5f9;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 4px 0; border-bottom: 1px solid #f1f5f9;
     }
-    .shortcut-row:last-child {
-      border-bottom: none;
-    }
-    .shortcut-label {
-      font-size: 10px;
-      color: #475569;
-      font-weight: 600;
-    }
+    .shortcut-row:last-child { border-bottom: none; }
+    .shortcut-label { font-size: 10px; color: #475569; font-weight: 600; }
     .shortcut-input {
-      width: 110px !important;
-      font-size: 10px !important;
-      padding: 3px 6px !important;
-      text-align: center;
-      font-family: monospace;
-      font-weight: 700;
+      width: 110px !important; font-size: 10px !important; padding: 3px 6px !important;
+      text-align: center; font-family: monospace; font-weight: 700;
     }
 
-    /* Bottom Bar */
     .bottom-bar {
       padding: 8px 12px 12px 12px;
       background: #ffffff;
@@ -571,17 +497,18 @@
     .toast-msg {
       display: none;
       position: fixed;
-      bottom: 50px;
+      bottom: 16px;
       left: 50%;
       transform: translateX(-50%);
       background: #0f172a;
       color: white;
-      padding: 6px 14px;
+      padding: 7px 14px;
       border-radius: 999px;
-      font-size: 10px;
+      font-size: 10.5px;
       font-weight: 700;
       z-index: 9999;
-      box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+      box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+      white-space: nowrap;
     }
   </style>
 </head>
@@ -590,28 +517,197 @@
   <!-- Brand Header -->
   <div class="app-header">
     <div class="brand-left">
-      <div class="brand-icon">⏱️</div>
+      <div class="brand-icon">⚡</div>
       <div class="brand-text">
-        <h1>Question Pacer</h1>
-        <span>Assistente de Questões & Ritmo</span>
+        <h1>Qbankly Automator & Remote</h1>
+        <span>API • Controle Celular QR • TTS EN/PT</span>
       </div>
     </div>
     <div class="brand-right">
+      <button class="btn-header-sound" id="btn-header-qr-remote" title="Parear Celular via QR Code" style="background: rgba(16,185,129,0.28); border-color: rgba(16,185,129,0.5);">📱 QR</button>
+      <button class="btn-header-sound" id="btn-open-sidepanel" title="Fixar no Painel Lateral (Side Panel) do Chrome/Edge">📐 Painel</button>
       <button class="btn-header-sound" id="btn-sound-toggle" title="Alternar som do Pacer">🔊 Som</button>
-      <span class="badge-version">v1.6</span>
+      <span class="badge-version">v3.1</span>
     </div>
   </div>
 
   <!-- Tabs Navigation -->
   <div class="nav-tabs">
-    <button class="nav-tab-btn active" id="tab-btn-pacer">⏱️ Pacer</button>
-    <button class="nav-tab-btn" id="tab-btn-cards">⚡ Flashcards</button>
-    <button class="nav-tab-btn" id="tab-btn-voice">🎙️ Voz & Ações</button>
+    <button class="nav-tab-btn active" id="tab-btn-capture">📥 Captura & Fila</button>
+    <button class="nav-tab-btn" id="tab-btn-pacer">⏱️ Pacer</button>
+    <button class="nav-tab-btn" id="tab-btn-cards">📱 Remoto & App</button>
+    <button class="nav-tab-btn" id="tab-btn-voice">🎙️ Voz & TTS</button>
     <button class="nav-tab-btn" id="tab-btn-keys">⌨️ Atalhos</button>
   </div>
 
+  <!-- =================================================================== -->
+  <!-- TAB 0: CAPTURA & FILA (QBANKLY API AUTOMATOR & MARKDOWN EXPORTER) -->
+  <!-- =================================================================== -->
+  <div class="tab-content active" id="tab-content-capture">
+    
+    <!-- 1. Status do Token JWT -->
+    <div class="card" style="padding: 9px 11px;">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+        <div style="display: flex; align-items: center; gap: 6px;">
+          <span id="qbankly-token-dot" style="width: 9px; height: 9px; border-radius: 50%; background: #f59e0b; display: inline-block;"></span>
+          <div>
+            <div id="qbankly-token-label" style="font-size: 11px; font-weight: 800; color: #1e293b;">Verificando Token Qbankly...</div>
+            <div id="qbankly-token-sub" style="font-size: 9.5px; color: #64748b;">Navegue ou dê F5 em qbankly.app</div>
+          </div>
+        </div>
+        <button class="btn-secondary" id="btn-refresh-token" style="padding: 4px 8px; font-size: 10px;">🔄 Checar</button>
+      </div>
+    </div>
+
+    <!-- 2. Modo Simulado (/history/details?id={testId}) -->
+    <div class="card">
+      <div class="card-header">
+        <span>📊 Relatório do Simulado (API /history/{id})</span>
+        <span id="history-meta-badge" style="font-size: 9px; color: #2563eb; font-weight: 700;">Auto-Detect</span>
+      </div>
+
+      <div class="form-row" style="margin-bottom: 6px;">
+        <input type="text" id="input-history-testid" placeholder="ID do Simulado (ex: 12345 ou auto da URL /history/details?id=...)" style="flex: 1; font-family: monospace; font-weight: 700;">
+        <button class="btn-primary" id="btn-load-history" style="width: auto; padding: 6px 12px; font-size: 11px; white-space: nowrap;">
+          📥 Carregar Simulado Atual
+        </button>
+      </div>
+
+      <!-- Resumo do Bloco Carregado -->
+      <div id="history-summary-box" style="display: none; flex-direction: column; gap: 6px; margin-top: 6px;">
+        <div style="background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 6px 9px; display: flex; justify-content: space-between; align-items: center; font-size: 10px;">
+          <span id="history-summary-title" style="font-weight: 800; color: #1e40af;">Simulado #---</span>
+          <span id="history-summary-stats" style="font-weight: 700; color: #2563eb;">0 questões</span>
+        </div>
+
+        <!-- Filtros: Só Erradas | Favoritas | Todas -->
+        <div class="filter-pills">
+          <button class="filter-pill active" data-filter="wrong" id="filter-btn-wrong">❌ Só Erradas (0)</button>
+          <button class="filter-pill" data-filter="fav" id="filter-btn-fav">⭐ Favoritas (0)</button>
+          <button class="filter-pill" data-filter="all" id="filter-btn-all">📋 Todas (0)</button>
+        </div>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; font-size: 10px; color: #475569; padding: 0 2px;">
+          <span id="history-selected-count" style="font-weight: 700;">0 selecionadas</span>
+          <div style="display: flex; gap: 8px;">
+            <button id="btn-select-all-history" style="background:none; border:none; color:#2563eb; font-size:10px; font-weight:700; cursor:pointer; padding:0;">Marcar Visíveis</button>
+            <button id="btn-deselect-all-history" style="background:none; border:none; color:#64748b; font-size:10px; font-weight:700; cursor:pointer; padding:0;">Limpar Seleção</button>
+          </div>
+        </div>
+
+        <!-- Lista de Questões do Simulado -->
+        <div class="q-list-container" id="history-questions-list"></div>
+      </div>
+    </div>
+
+    <!-- 3. Fila de Sessão (/test - Tutor Mode & Botão +Fila) -->
+    <div class="card">
+      <div class="card-header">
+        <span>📌 Fila de Sessão (/test • Tutor Mode)</span>
+        <span id="queue-count-badge" style="font-size: 9.5px; background: #fef3c7; color: #92400e; padding: 1px 6px; border-radius: 999px; font-weight: 800;">0 na fila</span>
+      </div>
+
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px;">
+        <label style="display: flex; align-items: center; gap: 5px; cursor: pointer; font-size: 10px; color: #334155;">
+          <input type="checkbox" id="chk-auto-queue-wrong" checked>
+          <span>Auto-salvar na fila toda questão que eu errar em <b>/test</b></span>
+        </label>
+      </div>
+
+      <div style="display: flex; gap: 6px; margin-bottom: 8px;">
+        <button class="btn-secondary" id="btn-add-active-to-queue" style="flex: 1; font-size: 10.5px; background: #fefce8; border-color: #fde047; color: #854d0e;">
+          ➕ Adicionar Questão Atual à Fila
+        </button>
+        <button class="btn-secondary" id="btn-clear-queue" style="font-size: 10.5px; color: #dc2626; border-color: #fecaca;">
+          🗑️ Limpar
+        </button>
+      </div>
+
+      <div class="q-list-container" id="session-queue-list" style="max-height: 140px;">
+        <div style="padding: 12px; text-align: center; color: #94a3b8; font-size: 10.5px;">
+          Nenhuma questão na fila da sessão. Erre uma questão em Tutor Mode ou clique em <b>+Fila</b> na página.
+        </div>
+      </div>
+    </div>
+
+    <!-- 4. Exportação em Lote (.MD / Área de Transferência / Sincronizar c/ App) -->
+    <div class="card" style="background: #f8fafc; border-color: #cbd5e1;">
+      <div class="card-header" style="border-bottom-color: #e2e8f0;">
+        <span>🚀 Exportação Limpa (HTML → Markdown) & Sync</span>
+        <span id="export-source-indicator" style="font-size: 9px; color: #1e40af; font-weight: 800;">Pausa 150-250ms ativa</span>
+      </div>
+
+      <!-- Barra de Progresso de Download de Conteúdo (/content) -->
+      <div id="batch-progress-box" style="display: none; margin-bottom: 8px; background: #eff6ff; border: 1px solid #93c5fd; border-radius: 8px; padding: 7px 9px;">
+        <div style="display: flex; justify-content: space-between; font-size: 10px; font-weight: 800; color: #1e40af; margin-bottom: 4px;">
+          <span id="batch-progress-label">Baixando conteúdo completo da API...</span>
+          <span id="batch-progress-pct">0/0</span>
+        </div>
+        <div style="width: 100%; height: 6px; background: #dbeafe; border-radius: 999px; overflow: hidden;">
+          <div id="batch-progress-bar" style="width: 0%; height: 100%; background: #2563eb; transition: width 0.2s;"></div>
+        </div>
+      </div>
+
+      <div class="form-row" style="margin-bottom: 6px;">
+        <div class="form-group">
+          <label>Origem das Questões</label>
+          <select id="select-export-source">
+            <option value="auto">Automático (Simulado Selecionado ou Fila)</option>
+            <option value="history">Simulado Carregado (/history)</option>
+            <option value="queue">Fila de Sessão (/test)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Fatiamento de Lotes (.md)</label>
+          <select id="select-batch-size">
+            <option value="0">1 Arquivo Único (Todas)</option>
+            <option value="5">Fatiar em lotes de 5 questões</option>
+            <option value="6" selected>Fatiar em lotes de 6 questões</option>
+            <option value="8">Fatiar em lotes de 8 questões</option>
+          </select>
+        </div>
+      </div>
+
+      <div style="margin-bottom: 8px;">
+        <label style="display: flex; align-items: center; justify-content: space-between; cursor: pointer; margin-bottom: 4px;">
+          <span style="display:flex; align-items:center; gap:5px;">
+            <input type="checkbox" id="chk-include-prompt-header" checked>
+            <span>Incluir instrução pronta no topo ao copiar p/ Chat</span>
+          </span>
+          <span style="display:flex; align-items:center; gap:5px;">
+            <input type="checkbox" id="chk-download-images">
+            <span>Baixar imagens detectadas</span>
+          </span>
+        </label>
+      </div>
+
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px;">
+        <button class="btn-primary" id="btn-export-download-md" style="background: #0f172a;">
+          💾 Baixar .MD
+        </button>
+        <button class="btn-primary" id="btn-export-copy-md" style="background: #2563eb;">
+          📋 Copiar Lote
+        </button>
+      </div>
+
+      <!-- Seletor rápido de qual lote copiar quando fatiado -->
+      <div id="copy-batch-selector-row" style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px;">
+        <span style="font-size: 10px; color: #475569; font-weight: 700;">Lote p/ Copiar:</span>
+        <select id="select-copy-chunk-index" style="flex: 1; padding: 4px 6px; font-size: 10px;">
+          <option value="all">Copiar Todas as Selecionadas de Uma Vez</option>
+          <option value="0">Apenas Lote 1</option>
+        </select>
+      </div>
+
+      <button class="btn-secondary" id="btn-sync-selected-to-app" style="width: 100%; background: #ecfdf5; border-color: #6ee7b7; color: #065f46; font-weight: 800; padding: 8px;">
+        🔄 Sincronizar Questões Selecionadas com o App (Q-Bank & Tracker)
+      </button>
+    </div>
+
+  </div>
+
   <!-- TAB 1: QUESTION PACER -->
-  <div class="tab-content active" id="tab-content-pacer">
+  <div class="tab-content" id="tab-content-pacer">
     
     <!-- PACER CONFIG VIEW (When NOT Active) -->
     <div id="pacer-view-config" style="display: flex; flex-direction: column; gap: 10px;">
@@ -663,7 +759,6 @@
           </div>
         </div>
 
-        <!-- Pomodoro Sub-config (Visível apenas quando modo 'sessoes') -->
         <div class="pomodoro-config-box" id="box-pomodoro-config" style="display: none;">
           <div style="font-size: 10px; font-weight: 800; color: #1e293b; margin-bottom: 6px;">Ciclos Pomodoro (Estudo / Descanso)</div>
           <div class="form-row" style="margin-bottom: 6px;">
@@ -691,7 +786,6 @@
         </button>
       </div>
 
-      <!-- Rodar pelo Site (Mantido) -->
       <div class="site-connect-box">
         <div>
           <div style="font-size: 11px; font-weight: 800; color: #1e293b;">🌐 Rodar Pacer pelo Site</div>
@@ -705,7 +799,6 @@
     <!-- PACER ACTIVE VIEW (When Active) -->
     <div id="pacer-view-active" class="pacer-active-container" style="display: none;">
       
-      <!-- Pomodoro Cycle Banner (If in 'sessoes' mode) -->
       <div id="active-pomodoro-banner" class="cycle-active-card cycle-study" style="display: none;">
         <div class="cycle-left">
           <div class="cycle-icon" id="cycle-icon-display">📖</div>
@@ -721,7 +814,6 @@
         </div>
       </div>
 
-      <!-- Question Hero Card -->
       <div class="q-hero-card">
         <div id="q-status-badge-container">
           <span class="q-badge-adaptive" id="q-adaptive-badge" style="display: none;">Alarme Antecipado Ativo</span>
@@ -732,7 +824,6 @@
         <div class="q-alarm-label" id="q-alarm-label">Alarme em 01:30</div>
       </div>
 
-      <!-- Stats Grid -->
       <div class="pacer-stats-grid">
         <div class="stat-card">
           <div class="stat-card-label">Pace Médio</div>
@@ -746,12 +837,11 @@
         </div>
       </div>
 
-      <!-- Global Pace Status Banner -->
       <div class="global-pace-banner pace-ahead" id="global-pace-banner">
         <div style="display: flex; flex-direction: column; align-items: flex-start;">
           <div class="pace-banner-title" id="pace-banner-title">Status Global</div>
           <div class="pace-banner-val" id="pace-banner-val">Adiantado em 00:00</div>
-          <button type="button" id="btn-zerar-acumulado" style="margin-top: 5px; font-size: 10px; font-weight: 700; background: rgba(255,255,255,0.9); color: #1e293b; border: 1px solid rgba(0,0,0,0.15); border-radius: 6px; padding: 3px 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;" title="Zerar o atraso/adianto acumulado e retornar o status global para o valor de 1 questão">
+          <button type="button" id="btn-zerar-acumulado" style="margin-top: 5px; font-size: 10px; font-weight: 700; background: rgba(255,255,255,0.9); color: #1e293b; border: 1px solid rgba(0,0,0,0.15); border-radius: 6px; padding: 3px 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;" title="Zerar o atraso/adianto acumulado">
             🔄 Zerar Tempo Acumulado
           </button>
         </div>
@@ -760,15 +850,13 @@
         </div>
       </div>
 
-      <!-- Action Buttons Row -->
       <div class="pacer-action-row">
         <button class="btn-secondary" id="btn-pacer-prev" title="Questão Anterior">◀ Ant</button>
         <button class="btn-secondary" id="btn-pacer-next" style="background: #2563eb; color: white; border-color: #1d4ed8; font-weight: 800;" title="Próxima Questão">Próxima ▶</button>
         <button class="btn-secondary" id="btn-pacer-pause" title="Pausar ou Retomar">⏸️ Pausar</button>
-        <button class="btn-secondary" id="btn-pacer-stop" style="color: #dc2626; border-color: #fecaca; font-weight: 700;" title="Encerrar definitivamente o Pacer e voltar ao início">⏹️ Encerrar</button>
+        <button class="btn-secondary" id="btn-pacer-stop" style="color: #dc2626; border-color: #fecaca; font-weight: 700;" title="Encerrar Pacer">⏹️ Encerrar</button>
       </div>
 
-      <!-- Link para abrir no site sincronizado -->
       <div style="text-align: center; margin-top: 2px;">
         <a href="#" id="link-abrir-site-sync" style="font-size: 10px; color: #2563eb; font-weight: 700; text-decoration: none;">
           🌐 Expandir Pacer no Site (Tela Cheia)
@@ -781,15 +869,13 @@
 
   <!-- TAB 2: VOICE COMMANDS, READING & ACTIONS -->
   <div class="tab-content" id="tab-content-voice">
-    
-    <!-- Microfone Card -->
     <div class="card">
       <div class="card-header">
         <span>Reconhecimento de Voz (Q-Bank)</span>
         <span id="mic-status-pill" style="font-size: 9px; font-weight: 800; color: #dc2626;">Desligado</span>
       </div>
       <div style="font-size: 10px; color: #64748b; margin-bottom: 8px;">
-        Fale comandos enquanto estuda no UWorld/Amboss para navegar e responder sem encostar no mouse. Atalho: <b>Ctrl+Shift+L</b>.
+        Fale comandos enquanto estuda no Qbankly/UWorld/Amboss para navegar e responder sem mouse. Atalho: <b>Ctrl+Shift+L</b>.
       </div>
       <div class="form-row">
         <button class="btn-secondary" id="btn-mic-on" style="background: #ecfdf5; border-color: #a7f3d0; color: #065f46; font-weight: 800; flex: 1;">
@@ -801,24 +887,20 @@
       </div>
     </div>
 
-    <!-- Leitura e Áudio Card -->
     <div class="card">
       <div class="card-header">
         <span>Configuração da Voz de Leitura</span>
       </div>
-
       <div class="form-group" style="margin-bottom: 6px;">
         <label>Voz do Sistema</label>
         <select id="voice-select"></select>
       </div>
-
       <div style="margin-bottom: 8px;">
         <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
           <input type="checkbox" id="show-all-voices">
           <span>Mostrar todas as vozes instaladas no sistema</span>
         </label>
       </div>
-
       <div class="form-group" style="margin-bottom: 8px;">
         <div style="display: flex; justify-content: space-between; align-items: center;">
           <label>Velocidade da Voz</label>
@@ -826,92 +908,92 @@
         </div>
         <input type="range" id="voice-speed" min="0.5" max="2.0" step="0.1" value="1.1" style="width: 100%;">
       </div>
-
       <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; color: #1e40af; font-weight: 700;">
         <input type="checkbox" id="auto-read">
         <span>Ler automaticamente ao avançar ou voltar questão</span>
       </label>
     </div>
 
-    <!-- Botões de Ação Rápida (Testar no UWorld) -->
     <div class="card">
       <div class="card-header">
-        <span>Botões de Ação Imediata (Testar na Aba do Q-Bank)</span>
+        <span>🔊 TTS Bilíngue na Aba do Q-Bank (Original EN & Tradução PT-BR)</span>
       </div>
+      <div style="font-size: 9.5px; font-weight: 800; color: #1e40af; margin-bottom: 4px;">🇺🇸 Ouvir no Idioma Original (Inglês):</div>
       <div class="voice-action-grid">
-        <button class="btn-action-test" data-cmd="ler">▶️ Ler Questão</button>
-        <button class="btn-action-test" data-cmd="rep_enunciado">▶️ Enunciado</button>
-        <button class="btn-action-test" data-cmd="rep_alt">▶️ Alternativas</button>
-        <button class="btn-action-test" data-cmd="explicacao">▶️ Explicação</button>
-        <button class="btn-action-test" data-cmd="objetivo">▶️ Objetivo</button>
-        <button class="btn-action-test" data-cmd="proxima">▶️ Próxima</button>
-        <button class="btn-action-test" data-cmd="anterior">▶️ Anterior</button>
-        <button class="btn-action-test" data-cmd="submit">▶️ Submit</button>
-        <button class="btn-action-test" data-cmd="parar" style="grid-column: span 2; justify-content: center; color: #dc2626;">⏹️ Parar Leitura</button>
+        <button class="btn-action-test" data-cmd="ler">▶️ Ler Questão (EN)</button>
+        <button class="btn-action-test" data-cmd="rep_enunciado">▶️ Enunciado (EN)</button>
+        <button class="btn-action-test" data-cmd="rep_alt">▶️ Alternativas (EN)</button>
+        <button class="btn-action-test" data-cmd="explicacao">▶️ Explicação (EN)</button>
+        <button class="btn-action-test" data-cmd="objetivo">▶️ Objective (EN)</button>
+        <button class="btn-action-test" data-cmd="submit">✅ Submit Resposta</button>
+      </div>
+
+      <div style="font-size: 9.5px; font-weight: 800; color: #065f46; margin-bottom: 4px; margin-top: 6px;">🇧🇷 Ouvir Traduzido para o Português (PT-BR):</div>
+      <div class="voice-action-grid">
+        <button class="btn-action-test" data-cmd="ler_pt" style="background:#ecfdf5; border-color:#6ee7b7; color:#065f46;">🇧🇷 Questão em PT</button>
+        <button class="btn-action-test" data-cmd="rep_enunciado_pt" style="background:#ecfdf5; border-color:#6ee7b7; color:#065f46;">🇧🇷 Enunciado em PT</button>
+        <button class="btn-action-test" data-cmd="rep_alt_pt" style="background:#ecfdf5; border-color:#6ee7b7; color:#065f46;">🇧🇷 Alternativas PT</button>
+        <button class="btn-action-test" data-cmd="explicacao_pt" style="background:#ecfdf5; border-color:#6ee7b7; color:#065f46;">🇧🇷 Explicação em PT</button>
+        <button class="btn-action-test" data-cmd="objetivo_pt" style="background:#ecfdf5; border-color:#6ee7b7; color:#065f46;">🇧🇷 Objective em PT</button>
+        <button class="btn-action-test" data-cmd="parar" style="justify-content: center; color: #dc2626; border-color: #fecaca;">⏹️ Parar Leitura</button>
       </div>
     </div>
 
-    <!-- Personalizar Comandos de Voz -->
     <div class="card">
       <div class="card-header">
         <span>Personalizar Comandos de Voz (PT / EN)</span>
       </div>
-      <div style="font-size: 10px; color: #64748b; margin-bottom: 6px;">
-        Separe sinônimos por vírgula. O botão ▶️ testa a ação diretamente na aba ativa.
-      </div>
-
       <div class="voice-cmd-row">
         <span class="voice-cmd-label">Ler Questão</span>
         <input type="text" class="voice-cmd-input" id="cmd-ler" value="ler questão, read question">
-        <button class="btn-mini-play" data-cmd="ler" title="Testar ação">▶️</button>
+        <button class="btn-mini-play" data-cmd="ler">▶️</button>
       </div>
       <div class="voice-cmd-row">
         <span class="voice-cmd-label">Repetir Enunciado</span>
         <input type="text" class="voice-cmd-input" id="cmd-rep-enunciado" value="repetir enunciado, read prompt">
-        <button class="btn-mini-play" data-cmd="rep_enunciado" title="Testar ação">▶️</button>
+        <button class="btn-mini-play" data-cmd="rep_enunciado">▶️</button>
       </div>
       <div class="voice-cmd-row">
         <span class="voice-cmd-label">Repetir Alternativas</span>
         <input type="text" class="voice-cmd-input" id="cmd-rep-alt" value="repetir alternativas, read options">
-        <button class="btn-mini-play" data-cmd="rep_alt" title="Testar ação">▶️</button>
+        <button class="btn-mini-play" data-cmd="rep_alt">▶️</button>
       </div>
       <div class="voice-cmd-row">
         <span class="voice-cmd-label">Ler Explicação</span>
         <input type="text" class="voice-cmd-input" id="cmd-exp" value="explicação, explanation">
-        <button class="btn-mini-play" data-cmd="explicacao" title="Testar ação">▶️</button>
+        <button class="btn-mini-play" data-cmd="explicacao">▶️</button>
       </div>
       <div class="voice-cmd-row">
         <span class="voice-cmd-label">Ler Objetivo</span>
         <input type="text" class="voice-cmd-input" id="cmd-obj" value="objetivo, objective">
-        <button class="btn-mini-play" data-cmd="objetivo" title="Testar ação">▶️</button>
+        <button class="btn-mini-play" data-cmd="objetivo">▶️</button>
       </div>
       <div class="voice-cmd-row">
         <span class="voice-cmd-label">Avançar (Next)</span>
         <input type="text" class="voice-cmd-input" id="cmd-prox" value="próxima, next">
-        <button class="btn-mini-play" data-cmd="proxima" title="Testar ação">▶️</button>
+        <button class="btn-mini-play" data-cmd="proxima">▶️</button>
       </div>
       <div class="voice-cmd-row">
         <span class="voice-cmd-label">Voltar (Prev)</span>
         <input type="text" class="voice-cmd-input" id="cmd-ant" value="anterior, previous">
-        <button class="btn-mini-play" data-cmd="anterior" title="Testar ação">▶️</button>
+        <button class="btn-mini-play" data-cmd="anterior">▶️</button>
       </div>
       <div class="voice-cmd-row">
         <span class="voice-cmd-label">Enviar (Submit)</span>
         <input type="text" class="voice-cmd-input" id="cmd-submit" value="enviar, submit">
-        <button class="btn-mini-play" data-cmd="submit" title="Testar ação">▶️</button>
+        <button class="btn-mini-play" data-cmd="submit">▶️</button>
       </div>
       <div class="voice-cmd-row">
         <span class="voice-cmd-label">Parar Leitura</span>
         <input type="text" class="voice-cmd-input" id="cmd-parar" value="parar, stop">
-        <button class="btn-mini-play" data-cmd="parar" title="Testar ação">⏹️</button>
+        <button class="btn-mini-play" data-cmd="parar">⏹️</button>
       </div>
       <div class="voice-cmd-row">
         <span class="voice-cmd-label">Marcar Alternativa</span>
         <input type="text" class="voice-cmd-input" id="cmd-sel" value="selecionar, marcar, select">
-        <span style="font-size: 9px; color: #94a3b8; padding: 4px;">+ Letra (A-E)</span>
+        <span style="font-size: 9px; color: #94a3b8; padding: 4px;">+ Letra (A-F)</span>
       </div>
     </div>
-
   </div>
 
   <!-- TAB 3: KEYBOARD SHORTCUTS -->
@@ -921,7 +1003,6 @@
         <span>Personalizar Atalhos de Teclado no Q-Bank</span>
         <button id="btn-reset-shortcuts" style="background: none; border: none; font-size: 9px; color: #2563eb; cursor: pointer; font-weight: 700;">Restaurar Padrão</button>
       </div>
-
       <div class="shortcut-row">
         <span class="shortcut-label">Avançar Questão (Next)</span>
         <input type="text" class="shortcut-input" id="kb-prox" value="alt+n">
@@ -973,40 +1054,63 @@
     </div>
   </div>
 
-  <!-- TAB 4: FLASHCARDS Q-BANK INTEGRATION -->
+  <!-- TAB 4: REMOTE MOBILE CONTROLLER (QR CODE) & APP SYNC INTEGRATION -->
   <div class="tab-content" id="tab-content-cards">
+    <!-- Card Principal: Controle Remoto pelo Celular via QR Code -->
+    <div class="card" style="border-color: #3b82f6; background: linear-gradient(180deg, #ffffff 0%, #eff6ff 100%);">
+      <div class="card-header" style="border-bottom-color: #dbeafe;">
+        <span>📱 Controle Remoto pelo Celular (QR Code)</span>
+        <span id="popup-remote-status" style="font-size: 9.5px; color: #059669; font-weight: 800;">Sincronização 100%</span>
+      </div>
+
+      <div style="display: flex; gap: 12px; align-items: center; margin-bottom: 10px;">
+        <div style="background: #ffffff; padding: 6px; border-radius: 10px; border: 1px solid #cbd5e1; flex-shrink: 0;">
+          <img id="popup-qr-img" src="" alt="QR Code" style="width: 112px; height: 112px; display: block;" />
+        </div>
+        <div style="flex: 1;">
+          <div style="font-size: 10px; font-weight: 700; color: #475569;">Código da Sala:</div>
+          <div id="popup-room-code" style="font-size: 20px; font-weight: 900; font-family: monospace; color: #1d4ed8; letter-spacing: 2px; margin-bottom: 4px;">------</div>
+          <div style="font-size: 10px; color: #475569; line-height: 1.35; margin-bottom: 8px;">
+            Aponte a câmera do celular para ler a questão, marcar alternativas, enviar e ouvir TTS em <b>EN ou PT-BR</b>!
+          </div>
+          <div style="display: flex; gap: 5px;">
+            <button class="btn-secondary" id="btn-popup-copy-remote-link" style="flex: 1; font-size: 10px; padding: 5px 8px; background: #2563eb; color: #fff; border-color: #1d4ed8;">
+              📋 Copiar Link
+            </button>
+            <button class="btn-secondary" id="btn-popup-new-room" title="Gerar nova sala" style="font-size: 10px; padding: 5px 8px;">
+              🔄
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div style="display: flex; gap: 6px;">
+        <button class="btn-primary" id="btn-popup-show-qr-on-page" style="flex: 1; background: #059669; font-size: 10.5px; padding: 7px 10px;">
+          📷 Mostrar QR Grande na Tela
+        </button>
+        <button class="btn-secondary" id="btn-popup-open-remote-tab" style="flex: 1; font-size: 10.5px; padding: 7px 10px; font-weight: 800;">
+          🌐 Abrir Controle Web
+        </button>
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-header">
-        <span>⚡ Flashcards Q-Bank Integrado</span>
-        <span style="font-size: 9px; color: #10b981; font-weight: 700;">Ativo na Margem Esquerda</span>
+        <span>⚡ Integração Qbankly API + Flashcards & App</span>
+        <span style="font-size: 9px; color: #10b981; font-weight: 700;">Ativo na Margem Direita</span>
       </div>
-      <p style="margin: 0 0 10px 0; font-size: 11px; color: #475569; line-height: 1.4;">
-        A extensão injeta automaticamente um <b>botão flutuante discreto na margem esquerda</b> do seu Q-Bank (UWorld, Amboss, etc.), que abre uma aba vertical retrátil para gerar flashcards das questões em tempo real.
-      </p>
-
-      <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 10px; margin-bottom: 10px;">
-        <div style="font-size: 11px; font-weight: 700; color: #166534; margin-bottom: 4px;">Recursos da Aba Vertical na Margem Esquerda:</div>
-        <ul style="margin: 0; padding-left: 16px; font-size: 10px; color: #15803d; line-height: 1.5;">
-          <li><b>Cópia Inteligente:</b> Salva Question ID, Enunciado, Alternativas, Explicação, Educational Objective e Imagens.</li>
-          <li><b>Sincronização com Abas Abertas:</b> Se houver uma janela ou aba de criação de flashcards aberta, transfere os dados para ela e traz a janela para foco. Se não houver, abre uma nova e executa a ação.</li>
-          <li><b>Navegação Prev / Next Integrada:</b> Avança e retrocede nas questões sincronizado com os cards associados.</li>
-          <li><b>Proteção Anti-Card Vazio:</b> Se uma questão não tiver flashcard criado, <u>nenhum flashcard vazio é salvo</u>.</li>
-        </ul>
-      </div>
-
-      <!-- Configuração do Banco de Destino -->
-      <div class="card" style="margin-top: 10px; background: #f8fafc; border: 1px solid #cbd5e1;">
+      <div class="card" style="background: #f8fafc; border: 1px solid #cbd5e1;">
         <div class="card-header" style="border-bottom: 1px solid #e2e8f0; margin-bottom: 8px; padding-bottom: 4px;">
-          <span style="font-weight: 700; color: #1e293b;">🎯 Banco de Questões de Destino</span>
-          <span style="font-size: 9px; color: #2563eb; font-weight: 700;">Importação Automática</span>
+          <span style="font-weight: 700; color: #1e293b;">🎯 Banco de Questões de Destino no App</span>
+          <span style="font-size: 9px; color: #2563eb; font-weight: 700;">Auto-Sync</span>
         </div>
         <div class="form-group" style="margin-bottom: 8px;">
-          <label style="font-size: 10px; font-weight: 700; color: #475569;">Nome do Banco de Questões no App:</label>
-          <input type="text" id="target-qbank-name" value="UWorld Step 1" placeholder="Ex: UWorld Step 1, Amboss Step 2 CK..." style="font-weight: 700; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; width: 100%;">
+          <label style="font-size: 10px; font-weight: 700; color: #475569;">Nome do Banco de Questões:</label>
+          <input type="text" id="target-qbank-name" value="Qbankly Step 2 CK" placeholder="Ex: Qbankly Step 2 CK, UWorld Step 1..." style="font-weight: 700;">
         </div>
         <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; color: #1e40af; font-weight: 700; font-size: 10px;">
           <input type="checkbox" id="auto-sync-all-questions" checked>
-          <span>Importar automaticamente todas as questões navegadas</span>
+          <span>Importar automaticamente todas as questões navegadas / interceptadas</span>
         </label>
       </div>
 
@@ -1026,7 +1130,7 @@
     <button class="btn-primary" id="btn-salvar" style="padding: 8px;">💾 Salvar Preferências</button>
   </div>
 
-  <div class="toast-msg" id="toast-msg">Preferências salvas com sucesso!</div>
+  <div class="toast-msg" id="toast-msg">Operação concluída com sucesso!</div>
 
   <script src="popup.js"></script>
 </body>

@@ -1,21 +1,41 @@
 {
   "manifest_version": 3,
-  "name": "Assistente de Questões por Voz + Pacer",
-  "version": "2.8",
-  "description": "Lê enunciados, executa Question Pacer e inclui aba flutuante integrada para gerar flashcards das questões do Q-Bank.",
+  "name": "Assistente Q-Bank, Pacer & Qbankly Automator",
+  "version": "3.1",
+  "description": "Controle Remoto via Celular (QR Code), TTS Bilíngue (EN + Tradução PT-BR), Captura API Qbankly, Markdown/Anki, Fila e Pacer.",
   "permissions": [
     "tabs",
     "activeTab",
     "scripting",
-    "storage"
+    "storage",
+    "sidePanel",
+    "webRequest",
+    "downloads",
+    "clipboardWrite"
   ],
   "host_permissions": [
-    "<all_urls>"
+    "<all_urls>",
+    "https://qbankly.app/*",
+    "https://*.qbankly.app/*",
+    "https://generativelanguage.googleapis.com/*",
+    "https://translate.googleapis.com/*"
   ],
   "background": {
     "service_worker": "background.js"
   },
+  "side_panel": {
+    "default_path": "popup.html"
+  },
   "content_scripts": [
+    {
+      "matches": [
+        "https://qbankly.app/*",
+        "https://*.qbankly.app/*"
+      ],
+      "js": ["interceptor.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
     {
       "matches": ["<all_urls>"],
       "js": ["content.js"]
@@ -23,6 +43,6 @@
   ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Assistente Q-Bank & Pacer"
+    "default_title": "Assistente Q-Bank, Pacer & Controle Remoto Mobile v3.1"
   }
 }

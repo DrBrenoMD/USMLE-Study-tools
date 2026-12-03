@@ -18,6 +18,8 @@ import {
   EXTENSION_VERSION, 
   manifestJson, 
   contentJs, 
+  interceptorJs,
+  backgroundJs,
   popupHtml, 
   popupJs 
 } from '../extension_source/extensionFiles';
@@ -26,7 +28,7 @@ import { Link } from 'react-router-dom';
 export default function ExtensionDownload() {
   const [downloading, setDownloading] = useState(false);
   const [downloaded, setDownloaded] = useState(false);
-  const [activeFileTab, setActiveFileTab] = useState<'manifest' | 'content' | 'popupHtml' | 'popupJs'>('content');
+  const [activeFileTab, setActiveFileTab] = useState<'manifest' | 'interceptor' | 'background' | 'content' | 'popupHtml' | 'popupJs'>('background');
   const [copied, setCopied] = useState(false);
 
   const handleDownload = async () => {
@@ -45,6 +47,8 @@ export default function ExtensionDownload() {
   const getActiveCode = () => {
     switch (activeFileTab) {
       case 'manifest': return manifestJson;
+      case 'interceptor': return interceptorJs;
+      case 'background': return backgroundJs;
       case 'content': return contentJs;
       case 'popupHtml': return popupHtml;
       case 'popupJs': return popupJs;
@@ -72,10 +76,10 @@ export default function ExtensionDownload() {
                 <span>Extensão Oficial • Versão {EXTENSION_VERSION}</span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-gray-900 dark:text-white">
-                Assistente de Questões & Pacer
+                Assistente de Questões, Pacer & Controle Mobile (QR)
               </h1>
               <p className="text-sm sm:text-base text-gray-600 dark:text-gray-400 max-w-xl leading-relaxed">
-                Leitura de enunciados em voz alta, seleção de alternativas por voz, atalhos inteligentes e sincronização automática direta com o <strong>Question Pacer</strong> no UWorld e Amboss.
+                Controle 100% do seu Q-Bank à distância pelo celular via <strong>QR Code</strong>, ouça o <strong>TTS Bilíngue (Original em Inglês ou Traduzido para Português)</strong> no celular ou PC, use comandos de voz e sincronize com o <strong>Question Pacer</strong> no Qbankly, UWorld e Amboss.
               </p>
             </div>
 
@@ -102,6 +106,14 @@ export default function ExtensionDownload() {
                   </>
                 )}
               </button>
+
+              <Link
+                to="/remote"
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-xs font-extrabold transition-colors"
+              >
+                <span>📱 Abrir Controle Remoto Mobile (QR)</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
 
               <div className="text-center text-[11px] text-gray-400">
                 Chrome, Edge, Brave, Opera
@@ -247,7 +259,19 @@ export default function ExtensionDownload() {
             </div>
             
             <div className="flex items-center gap-2 flex-wrap">
-              <div className="flex bg-gray-100 dark:bg-gray-800 p-1 rounded-lg text-xs font-semibold">
+              <div className="flex bg-gray-100 dark:bg-gray-800 p-1 rounded-lg text-xs font-semibold flex-wrap">
+                <button
+                  onClick={() => setActiveFileTab('background')}
+                  className={`px-3 py-1.5 rounded-md transition-colors ${activeFileTab === 'background' ? 'bg-white dark:bg-gray-700 text-blue-600 dark:text-blue-400 shadow-xs' : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'}`}
+                >
+                  background.js
+                </button>
+                <button
+                  onClick={() => setActiveFileTab('interceptor')}
+                  className={`px-3 py-1.5 rounded-md transition-colors ${activeFileTab === 'interceptor' ? 'bg-white dark:bg-gray-700 text-blue-600 dark:text-blue-400 shadow-xs' : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'}`}
+                >
+                  interceptor.js
+                </button>
                 <button
                   onClick={() => setActiveFileTab('content')}
                   className={`px-3 py-1.5 rounded-md transition-colors ${activeFileTab === 'content' ? 'bg-white dark:bg-gray-700 text-blue-600 dark:text-blue-400 shadow-xs' : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'}`}

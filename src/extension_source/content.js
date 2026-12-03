@@ -438,25 +438,145 @@ function esconderBarraUI() {
 }
 
 // =========================================================================
-// Módulo de Flashcards Q-Bank: Botão Flutuante e Aba Vertical na Margem Direita
+// Módulo de Flashcards Q-Bank & Qbankly API Bridge
 // =========================================================================
 let flashcardWindowRef = null;
 let currentQNumberExt = 1;
 let lastImportedQId = null;
 
+// Cache em memória das questões capturadas via API real do Qbankly (interceptor.js / background.js)
+const liveApiQuestionCache = new Map();
+let lastInterceptedApiQuestion = null;
+let lastQueuedWrongQid = null;
+
+// Escuta mensagens vindas do interceptor.js (world: "MAIN")
+window.addEventListener('message', (event) => {
+    if (!event.data || event.data.source !== 'QBANKLY_MAIN_INTERCEPTOR') return;
+
+    if (event.data.type === 'QBANKLY_AUTH_TOKEN' && event.data.payload && event.data.payload.token) {
+        if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+            chrome.runtime.sendMessage({
+                type: 'SAVE_QBANKLY_AUTH_TOKEN',
+                token: event.data.payload.token,
+                url: event.data.href || window.location.href
+            }, () => {});
+        }
+    }
+
+    if (event.data.type === 'QBANKLY_API_RESPONSE' && event.data.payload) {
+        if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+            chrome.runtime.sendMessage({
+                type: 'PROCESS_INTERCEPTED_QBANKLY_PAYLOAD',
+                url: event.data.payload.url,
+                data: event.data.payload.data,
+                questionNumber: currentQNumberExt
+            }, (resp) => {
+                if (resp && resp.success && resp.kind === 'question_content' && resp.question) {
+                    const q = resp.question;
+                    if (q.qid) liveApiQuestionCache.set(String(q.qid), q);
+                    if (q.internalQuestionId) liveApiQuestionCache.set(String(q.internalQuestionId), q);
+                    lastInterceptedApiQuestion = q;
+
+                    setTimeout(() => {
+                        if (typeof atualizarStatusCardQuestaoAtual === 'function') {
+                            atualizarStatusCardQuestaoAtual();
+                        }
+                        if (typeof autoImportarQuestaoSeNavegou === 'function') {
+                            autoImportarQuestaoSeNavegou(true);
+                        }
+                    }, 120);
+                }
+            });
+        }
+    }
+});
+
+// Solicita ao interceptor.js (que roda em document_start) o replay de quaisquer tokens/payloads capturados antes do content.js carregar
+function solicitarBufferInterceptor() {
+    try {
+        window.postMessage(
+            {
+                source: 'QBANKLY_CONTENT_SCRIPT',
+                type: 'QBANKLY_REQUEST_INTERCEPTOR_BUFFER'
+            },
+            '*'
+        );
+    } catch (e) {}
+}
+solicitarBufferInterceptor();
+setTimeout(solicitarBufferInterceptor, 350);
+setTimeout(solicitarBufferInterceptor, 1200);
+
+// Verifica se o domínio atual é um site de Q-Bank externo (nunca deve ser confundido com o Web App)
+function isDominioQBankExterno() {
+    try {
+        const host = (window.location.hostname || window.location.host || '').toLowerCase();
+        return (
+            host.includes('qbankly') ||
+            host.includes('uworld') ||
+            host.includes('amboss') ||
+            host.includes('nbme') ||
+            host.includes('usmle.org')
+        );
+    } catch (e) {
+        return false;
+    }
+}
+
+// Verifica se está na página de relatório do simulado do Qbankly (/history/details?id=...)
+function isPaginaRelatorioQbankly() {
+    try {
+        const host = (window.location.hostname || '').toLowerCase();
+        const path = (window.location.pathname || '').toLowerCase();
+        return host.includes('qbankly') && path.includes('/history');
+    } catch (e) {}
+    return false;
+}
+
+// Extrai o testId da URL do Qbankly se presente (?id=..., /history/123, /test/123)
+function extrairTestIdDaUrlAtual() {
+    try {
+        const params = new URLSearchParams(window.location.search);
+        const idParam = params.get('id') || params.get('testId') || params.get('historyId') || params.get('examId');
+        if (idParam) return idParam;
+        const mHist = window.location.pathname.match(/\/history\/(?:details\/)?([a-zA-Z0-9_-]+)/i);
+        if (mHist && mHist[1] && mHist[1] !== 'details') return mHist[1];
+        const mTest = window.location.pathname.match(/\/tests?\/([a-zA-Z0-9_-]+)/i);
+        if (mTest && mTest[1] && mTest[1] !== 'questions') return mTest[1];
+    } catch (e) {}
+    return null;
+}
+
 // Verifica se a página atual é o próprio aplicativo USMLE Study Tools / CardBlocks
 function isPaginaApplet() {
     try {
+        if (isDominioQBankExterno()) return false;
         const host = (window.location.host || '').toLowerCase();
         const path = (window.location.pathname || '').toLowerCase();
         const title = (document.title || '').toLowerCase();
-        if (host.includes('localhost') || host.includes('run.app') || host.includes('webcontainer') || host.includes('127.0.0.1')) {
-            if (path.includes('/flashcards') || path.includes('/pacer') || path.includes('/tracker') || path.includes('/calculator') || path.includes('/predictor') || path.includes('/questions') || path.includes('/extensao') || path === '/' || title.includes('usmle') || title.includes('cardblocks')) {
+        if (
+            host.includes('localhost') ||
+            host.includes('run.app') ||
+            host.includes('webcontainer') ||
+            host.includes('127.0.0.1') ||
+            host.includes('aistudio.google.com')
+        ) {
+            if (
+                path.includes('/flashcards') ||
+                path.includes('/pacer') ||
+                path.includes('/tracker') ||
+                path.includes('/calculator') ||
+                path.includes('/predictor') ||
+                path.includes('/questions') ||
+                path.includes('/extensao') ||
+                path.includes('/remote') ||
+                path.includes('/controle') ||
+                path === '/' ||
+                title.includes('usmle') ||
+                title.includes('cardblocks')
+            ) {
                 return true;
             }
-        }
-        if (document.getElementById('root') && (title.includes('usmle') || title.includes('cardblocks') || document.querySelector('header, nav, [class*="brand"]'))) {
-            return true;
         }
     } catch (e) {}
     return false;
@@ -467,13 +587,19 @@ function isPaginaResolucaoQBank() {
     // Nunca executa na página do próprio aplicativo para não interferir nas abas internas
     if (isPaginaApplet()) return false;
 
+    const host = (window.location.hostname || '').toLowerCase();
+    const path = (window.location.pathname || '').toLowerCase();
+    if (host.includes('qbankly') && (path.includes('/test') || path.includes('/question') || path.includes('/exam'))) {
+        return true;
+    }
+
     // 1. Containers típicos de enunciado / stem de caso clínico
     const hasStemEl = Boolean(
         document.querySelector('[id*="question-id"], [class*="question-id"], [data-question-id], .question-stem, .q-stem, [class*="questionBody"], [class*="question-content"], div[class*="case-study"], [id*="qStem"], [class*="vignette"], [class*="case-description"], [data-testid*="question"]')
     );
     // 2. Alternativas / opções de múltipla escolha
     const hasChoicesEl = Boolean(
-        document.querySelector('.choices-container, .answer-choices, table.choices, .choice-row, input[type="radio"][name*="question"], input[type="radio"][name*="choice"], tr.cursor-pointer:has(input), .option-text, [class*="choice"], [class*="option-row"], [class*="answer-option"]')
+        document.querySelector('.choices-container, .answer-choices, table.choices, .choice-row, input[type="radio"][name*="question"], input[type="radio"][name*="choice"], tr.cursor-pointer:has(input), .option-text, [class*="choice"], [class*="option-row"], [class*="answer-option"], [role="radio"]')
     );
     // 3. Botões de navegação e resolução
     const hasNavButtons = Boolean(
@@ -495,7 +621,7 @@ function atualizarVisibilidadeBotaoQBank() {
     const drawer = document.getElementById('qbankly-card-drawer');
     if (!launcher) return;
 
-    const estaEmResolucao = isPaginaResolucaoQBank();
+    const estaEmResolucao = isPaginaResolucaoQBank() || isPaginaRelatorioQbankly();
     if (estaEmResolucao) {
         if (!drawer || !drawer.classList.contains('open')) {
             launcher.style.display = 'flex';
@@ -870,59 +996,267 @@ function gerarTagsUnicas(qId, subject, system) {
 }
 
 function extrairDadosCompletosQuestao() {
-    const qId = extrairIdQuestaoAtual();
-    const stemArr = extrairEnunciadoParaFila();
-    const questionStem = stemArr.filter(i => i.text !== "Question text not found." && i.text !== "Texto do enunciado não identificado.").map(i => i.text).join('\n\n');
-    
-    // Extrai alternativas estruturadas e limpas
-    const detailedAlternatives = extrairAlternativasDetalhadas();
-    const questionChoices = detailedAlternatives.map(a => `${a.letter}. ${a.text}`).join('\n');
+    const domQId = extrairIdQuestaoAtual();
+    const apiQ =
+        (domQId && liveApiQuestionCache.get(String(domQId))) ||
+        (lastInterceptedApiQuestion &&
+        (!domQId || domQId.startsWith('Q-') || String(lastInterceptedApiQuestion.qid) === String(domQId))
+            ? lastInterceptedApiQuestion
+            : null);
 
-    const expArr = extrairExplicacaoParaFila();
-    const explanation = expArr.filter(i => i.text !== 'Explanation not found.').map(i => i.text).join('\n\n');
-    const objArr = extrairObjetivoParaFila();
-    const educationalObjective = objArr.filter(i => i.text !== 'Educational objective not found.').map(i => i.text).join('\n\n');
-    
-    const subSys = extrairSubjectESystem();
-    const questionImages = extrairTodasImagensQuestao();
-    const tags = gerarTagsUnicas(qId, subSys.subject, subSys.system);
+    const qId = (apiQ && apiQ.qid) || domQId;
+    const stemArr = extrairEnunciadoParaFila();
+    const domStem = stemArr
+        .filter((i) => i.text !== 'Question text not found.' && i.text !== 'Texto do enunciado não identificado.')
+        .map((i) => i.text)
+        .join('\n\n');
+    const questionStem = domStem || (apiQ && apiQ.questionStem) || `Questão #${currentQNumberExt}`;
+
     const resultado = extrairResultadoResolucaoQuestao();
     const resumoBloco = extrairResumoBlocoCompleto();
 
+    // Extrai alternativas estruturadas: combina a ordenação oficial da API (answerid crescente 1=A, 2=B...) com o estado ao vivo do DOM (seleção do usuário, gabarito revelado pós-Submit e porcentagens)
+    const domAlternatives = extrairAlternativasDetalhadas();
+    const domByLetter = new Map();
+    domAlternatives.forEach((da) => {
+        if (da && da.letter) domByLetter.set(String(da.letter).toUpperCase(), da);
+    });
+
+    const rawBaseAlternatives =
+        apiQ && Array.isArray(apiQ.alternatives) && apiQ.alternatives.length > 0
+            ? apiQ.alternatives
+            : domAlternatives;
+
+    const selectedChoiceFromDomOrApi =
+        resultado.selectedChoice ||
+        (domAlternatives.find((a) => a.isSelected)?.letter || '') ||
+        (apiQ && apiQ.selectedChoice) ||
+        '';
+    const correctChoiceFromDomOrApi =
+        resultado.correctChoice ||
+        (domAlternatives.find((a) => a.isCorrect)?.letter || '') ||
+        (apiQ && apiQ.correctChoice) ||
+        '';
+
+    const detailedAlternatives = rawBaseAlternatives.map((a, idx) => {
+        const letter = (a.letter || String.fromCharCode(65 + idx)).toUpperCase();
+        const domMatch = domByLetter.get(letter);
+        const isCorrect = Boolean(
+            a.isCorrect ||
+            (domMatch && domMatch.isCorrect) ||
+            (correctChoiceFromDomOrApi && letter === correctChoiceFromDomOrApi)
+        );
+        const isSelected = Boolean(
+            a.isSelected ||
+            (domMatch && domMatch.isSelected) ||
+            (selectedChoiceFromDomOrApi && letter === selectedChoiceFromDomOrApi)
+        );
+        const pct =
+            a.correctPercentage !== undefined && a.correctPercentage !== null
+                ? a.correctPercentage
+                : domMatch && domMatch.correctPercentage !== undefined
+                ? domMatch.correctPercentage
+                : undefined;
+        return {
+            ...a,
+            id: a.id || `alt-${idx + 1}`,
+            answerid: a.answerid || idx + 1,
+            letter,
+            text: a.text || (domMatch && domMatch.text) || '',
+            isCorrect,
+            isSelected,
+            correctPercentage: pct,
+            percentage: pct !== undefined && pct !== null ? `${pct}%` : (domMatch && domMatch.percentage) || undefined
+        };
+    });
+
+    const questionChoices = detailedAlternatives.map((a) => `${a.letter}. ${a.text}`).join('\n');
+
+    const expArr = extrairExplicacaoParaFila();
+    const domExp = expArr
+        .filter((i) => i.text !== 'Explanation not found.')
+        .map((i) => i.text)
+        .join('\n\n');
+    const explanation =
+        (domExp && domExp.length >= ((apiQ && apiQ.explanation) || '').length ? domExp : (apiQ && apiQ.explanation) || domExp) || '';
+
+    const objArr = extrairObjetivoParaFila();
+    const domObj = objArr
+        .filter((i) => i.text !== 'Educational objective not found.')
+        .map((i) => i.text)
+        .join('\n\n');
+    const educationalObjective = domObj || (apiQ && apiQ.educationalObjective) || '';
+
+    const subSys = extrairSubjectESystem();
+    const finalSubject =
+        (subSys.subject && !/click\s*to\s*show/i.test(subSys.subject) ? subSys.subject : '') ||
+        (apiQ && apiQ.subject) ||
+        subSys.subject ||
+        '';
+    const finalSystem =
+        (subSys.system && !/click\s*to\s*show/i.test(subSys.system) ? subSys.system : '') ||
+        (apiQ && apiQ.system) ||
+        subSys.system ||
+        '';
+
+    const domImages = extrairTodasImagensQuestao();
+    const apiImages = (apiQ && Array.isArray(apiQ.questionImages) ? apiQ.questionImages : []);
+    const questionImages = Array.from(new Set([...domImages, ...apiImages]));
+
+    const tags = gerarTagsUnicas(qId, finalSubject, finalSystem);
+
+    const selectedChoice = selectedChoiceFromDomOrApi;
+    const correctChoice =
+        correctChoiceFromDomOrApi ||
+        (detailedAlternatives.find((a) => a.isCorrect)?.letter || '');
+
+    const isAnswered = Boolean(
+        resultado.isAnswered ||
+        (apiQ && apiQ.isAnswered) ||
+        Boolean(explanation && explanation.trim().length > 25) ||
+        Boolean(correctChoice)
+    );
+    let isCorrect = resultado.isAnswered ? resultado.isCorrect : apiQ ? apiQ.isCorrect : undefined;
+
+    if (isAnswered && isCorrect === undefined && selectedChoice && correctChoice) {
+        isCorrect = selectedChoice === correctChoice;
+    }
+
+    // Se o usuário acabou de errar a questão em Tutor Mode (/test), adiciona/atualiza automaticamente na Fila de Sessão
+    if (isAnswered && isCorrect === false && qId && qId !== lastQueuedWrongQid) {
+        lastQueuedWrongQid = qId;
+        setTimeout(() => {
+            adicionarQuestaoAtualNaFila(true);
+        }, 250);
+    }
+
     // Calcula tempo de revisão com precisão
-    const reviewTimeSeconds = timestampInicioReview 
+    const reviewTimeSeconds = timestampInicioReview
         ? Math.max(0, Math.round((Date.now() - timestampInicioReview) / 1000))
         : 0;
 
     return {
         questionId: qId,
         qid: qId,
+        internalQuestionId: (apiQ && apiQ.internalQuestionId) || qId,
+        testId: (apiQ && apiQ.testId) || extrairTestIdDaUrlAtual() || undefined,
         questionNumber: currentQNumberExt,
-        questionStem: questionStem || `Questão #${currentQNumberExt}`,
+        title: (apiQ && apiQ.title) || `Questão #${currentQNumberExt} (QID ${qId})`,
+        questionStem: questionStem,
+        stemMarkdown: (apiQ && apiQ.stemMarkdown) || '',
         alternatives: detailedAlternatives,
         choices: detailedAlternatives,
         questionChoices: questionChoices || '',
-        explanation: explanation || '',
-        educationalObjective: educationalObjective || '',
-        subject: subSys.subject || '',
-        subjective: subSys.subject || '',
-        system: subSys.system || '',
+        explanation: explanation,
+        explanationMarkdown: (apiQ && apiQ.explanationMarkdown) || '',
+        educationalObjective: educationalObjective,
+        subject: finalSubject,
+        subjective: finalSubject,
+        system: finalSystem,
         questionImages: questionImages,
         images: questionImages,
+        notes: (apiQ && apiQ.notes) || [],
+        markdown: (apiQ && apiQ.markdown) || '',
+        hasFullContent: Boolean(questionStem && (explanation || detailedAlternatives.length > 0)),
         // Resultados da Resolução do QBank Externo
-        isAnswered: resultado.isAnswered,
-        isCorrect: resultado.isAnswered ? resultado.isCorrect : undefined,
-        selectedChoice: resultado.selectedChoice,
-        correctChoice: resultado.correctChoice,
-        resolutionTimeSeconds: resultado.resolutionTimeSeconds,
+        isAnswered: isAnswered,
+        isCorrect: isAnswered ? isCorrect : undefined,
+        selectedChoice: selectedChoice,
+        correctChoice: correctChoice,
+        corrans: (apiQ && apiQ.corrans) || (correctChoice ? correctChoice.charCodeAt(0) - 64 : undefined),
+        selectedAnswerId: (apiQ && apiQ.selectedAnswerId) || (selectedChoice ? selectedChoice.charCodeAt(0) - 64 : undefined),
+        resolutionTimeSeconds: resultado.resolutionTimeSeconds || (apiQ && apiQ.resolutionTimeSeconds) || 60,
         reviewTimeSeconds: reviewTimeSeconds,
-        globalCorrectPercent: resultado.globalCorrectPercent,
+        globalCorrectPercent:
+            resultado.globalCorrectPercent !== null
+                ? resultado.globalCorrectPercent
+                : apiQ && apiQ.globalCorrectPercent !== undefined
+                ? apiQ.globalCorrectPercent
+                : null,
         blockSummary: resumoBloco,
         // Regra: Frente e verso devem permanecer vazios para preenchimento manual do usuário
         front: '',
         back: '',
         tags: tags
     };
+}
+
+function adicionarQuestaoAtualNaFila(isAutoWrong = false) {
+    revelarCamposOcultos();
+    const qData = extrairDadosCompletosQuestao();
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+        chrome.runtime.sendMessage(
+            {
+                type: 'ADD_TO_QBANKLY_QUEUE',
+                question: qData
+            },
+            (resp) => {
+                if (resp && resp.question) {
+                    if (resp.question.qid) liveApiQuestionCache.set(String(resp.question.qid), resp.question);
+                    if (resp.question.internalQuestionId) liveApiQuestionCache.set(String(resp.question.internalQuestionId), resp.question);
+                    lastInterceptedApiQuestion = resp.question;
+                }
+                if (isAutoWrong) {
+                    mostrarToastFlutuante(
+                        `📌 <b>Auto-Fila (Errada):</b> Questão #${currentQNumberExt} (QID: ${qData.qid}) salva com Markdown completo na Fila de Sessão!`,
+                        'aviso'
+                    );
+                } else {
+                    mostrarToastFlutuante(
+                        `📌 <b>Adicionada à Fila!</b> Questão #${currentQNumberExt} (QID: ${qData.qid}) pronta para exportar em .MD no Side Panel.`,
+                        'sucesso'
+                    );
+                    mostrarFeedbackDrawer(`📌 Questão #${currentQNumberExt} sincronizada na Fila de Sessão (.MD pronto)!`);
+                }
+            }
+        );
+    }
+}
+
+function copiarMarkdownQuestaoAtual() {
+    revelarCamposOcultos();
+    const qData = extrairDadosCompletosQuestao();
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+        chrome.runtime.sendMessage(
+            {
+                type: 'SYNC_LIVE_TEST_QUESTION',
+                question: qData
+            },
+            async (resp) => {
+                const finalQ = (resp && resp.question) || qData;
+                if (finalQ && finalQ.qid) {
+                    liveApiQuestionCache.set(String(finalQ.qid), finalQ);
+                    lastInterceptedApiQuestion = finalQ;
+                }
+                const mdText =
+                    (finalQ && finalQ.markdown) ||
+                    `## Questão ${currentQNumberExt} (QID: ${qData.qid})\n\n${qData.questionStem || ''}\n\n${qData.questionChoices || ''}\n\n${qData.explanation || ''}`;
+                try {
+                    await navigator.clipboard.writeText(mdText);
+                    mostrarToastFlutuante(
+                        `📋 <b>Markdown (.MD) copiado!</b> Questão #${currentQNumberExt} (QID: ${qData.qid}) pronta para colar.`,
+                        'sucesso'
+                    );
+                    mostrarFeedbackDrawer(`📋 Markdown da Questão #${currentQNumberExt} copiado!`);
+                } catch (e) {
+                    mostrarFeedbackDrawer('⚠️ Não foi possível copiar para a área de transferência.');
+                }
+            }
+        );
+    }
+}
+
+function abrirSidePanelAutomator() {
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+        chrome.runtime.sendMessage({ type: 'OPEN_SIDE_PANEL' }, (resp) => {
+            if (!resp || !resp.success) {
+                mostrarToastFlutuante(
+                    '💡 Clique no ícone da extensão na barra do navegador para abrir o painel Captura & Fila.',
+                    'info'
+                );
+            }
+        });
+    }
 }
 
 function extrairResultadoResolucaoQuestao() {
@@ -1300,8 +1634,19 @@ function autoImportarQuestaoSeNavegou(force = false) {
             setTimeout(() => qbSync.close(), 1500);
         } catch(e) {}
 
-        // 3. Notificação via Background Worker (injeção em abas e proxy para API do app)
+        // 3. Notificação via Background Worker (injeção em abas, sincronização do Extrator .MD ao vivo e proxy para API do app)
         if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+            chrome.runtime.sendMessage({
+                type: 'SYNC_LIVE_TEST_QUESTION',
+                question: cardData
+            }, (syncResp) => {
+                if (syncResp && syncResp.question) {
+                    if (syncResp.question.qid) liveApiQuestionCache.set(String(syncResp.question.qid), syncResp.question);
+                    if (syncResp.question.internalQuestionId) liveApiQuestionCache.set(String(syncResp.question.internalQuestionId), syncResp.question);
+                    lastInterceptedApiQuestion = syncResp.question;
+                }
+            });
+
             chrome.runtime.sendMessage({
                 type: 'DISPATCH_QUESTION_DATA',
                 questionData: cardData,
@@ -1321,7 +1666,7 @@ function autoImportarQuestaoSeNavegou(force = false) {
             }));
         } catch(e) {}
 
-        mostrarFeedbackDrawer(`✅ Questão #${currentQNumberExt} (QID: ${currentQId}) ${hasExp ? 'completa sincronizada' : 'sincronizada'}!`);
+        mostrarFeedbackDrawer(`✅ Questão #${currentQNumberExt} (QID: ${currentQId}) ${hasExp ? 'completa (.MD atualizado)' : 'sincronizada'}!`);
     };
 
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
@@ -1337,10 +1682,10 @@ function autoImportarQuestaoSeNavegou(force = false) {
 function criarFlashcardUI() {
     if (document.getElementById('qbankly-card-launcher')) return;
 
-    // 1. Botão Flutuante Discreto na Margem Direita (Estilos forçados no elemento)
+    // 1. Botão Flutuante Discreto na Margem Direita (com botão rápido +Fila e 📱 Remoto integrados)
     const launcher = document.createElement('div');
     launcher.id = 'qbankly-card-launcher';
-    launcher.title = 'Abrir Gerador de Flashcard da Questão (Margem Direita)';
+    launcher.title = 'Abrir Painel Lateral da Questão, Adicionar à Fila ou Parear Celular';
     launcher.style.setProperty('position', 'fixed', 'important');
     launcher.style.setProperty('top', '50%', 'important');
     launcher.style.setProperty('right', '0px', 'important');
@@ -1351,9 +1696,17 @@ function criarFlashcardUI() {
     launcher.style.setProperty('border-left', '2px solid rgba(255,255,255,0.4)', 'important');
     launcher.style.setProperty('z-index', '2147483647', 'important');
     launcher.innerHTML = `
-        <span class="card-icon">⚡</span>
-        <span class="card-label">Flashcard</span>
-        <span class="card-badge" id="qbankly-launcher-badge">Q1</span>
+        <div id="qbankly-launcher-open-drawer" style="display:flex; flex-direction:column; align-items:center; justify-content:center; padding-bottom:6px;" title="Abrir Gaveta de Flashcards & Captura">
+            <span class="card-icon">⚡</span>
+            <span class="card-label">Q-Bank</span>
+            <span class="card-badge" id="qbankly-launcher-badge">Q1</span>
+        </div>
+        <button id="qbankly-launcher-add-queue" title="Adicionar questão atual à Fila de Sessão (+ Fila)" style="margin-top:4px; padding:4px 3px; border-radius:6px; border:1px solid rgba(255,255,255,0.45); background:rgba(15,23,42,0.55); color:#fde047; font-size:8px; font-weight:900; cursor:pointer; line-height:1.1; width:100%;">
+            +Fila
+        </button>
+        <button id="qbankly-launcher-open-remote" title="Controle Remoto pelo Celular (QR Code)" style="margin-top:4px; padding:4px 3px; border-radius:6px; border:1px solid rgba(255,255,255,0.45); background:rgba(16,185,129,0.35); color:#fff; font-size:11px; font-weight:900; cursor:pointer; line-height:1.1; width:100%;">
+            📱
+        </button>
     `;
     document.body.appendChild(launcher);
 
@@ -1375,18 +1728,56 @@ function criarFlashcardUI() {
                 <div style="width: 32px; height: 32px; border-radius: 8px; background: #2563eb; display: flex; align-items: center; justify-content: center; font-size: 16px;">⚡</div>
                 <div>
                     <div style="font-weight: 800; font-size: 13px; color: #fff; display: flex; align-items: center; gap: 6px;">
-                        <span>Flashcard Q-Bank</span>
+                        <span>Q-Bank & Automator</span>
                         <span id="drawer-header-qid" style="font-family: monospace; font-size: 10px; background: rgba(59,130,246,0.3); color: #93c5fd; padding: 2px 5px; border-radius: 4px;">Q-1</span>
                     </div>
-                    <div style="font-size: 11px; color: #94a3b8;">Margem Direita • Sincronizado</div>
+                    <div style="font-size: 11px; color: #94a3b8;">API + Controle Mobile • v3.1</div>
                 </div>
             </div>
-            <button id="qbankly-drawer-close" style="background: none; border: none; color: #94a3b8; font-size: 18px; cursor: pointer; padding: 4px 8px; border-radius: 6px;">✕</button>
+            <div style="display:flex; align-items:center; gap:4px;">
+                <button id="qbankly-drawer-open-remote" title="Conectar Celular via QR Code" style="background: rgba(16,185,129,0.2); border: 1px solid #10b981; color: #6ee7b7; font-size: 10px; font-weight: 800; cursor: pointer; padding: 4px 7px; border-radius: 6px;">📱 QR</button>
+                <button id="qbankly-drawer-open-sidepanel" title="Abrir Side Panel Nativo (Lotes & Simulados)" style="background: rgba(59,130,246,0.2); border: 1px solid #3b82f6; color: #93c5fd; font-size: 10px; font-weight: 700; cursor: pointer; padding: 4px 7px; border-radius: 6px;">📐 Painel</button>
+                <button id="qbankly-drawer-close" style="background: none; border: none; color: #94a3b8; font-size: 18px; cursor: pointer; padding: 4px 8px; border-radius: 6px;">✕</button>
+            </div>
         </div>
 
         <div id="drawer-feedback" style="display: none; margin: 12px 14px 0 14px; padding: 8px 12px; background: rgba(16,185,129,0.15); border: 1px solid #10b981; border-radius: 8px; color: #6ee7b7; font-size: 11px; font-weight: 600;"></div>
 
-        <div style="flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 14px;">
+        <div style="flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px;">
+            <!-- Card de Controle Remoto Mobile (QR Code) + TTS Bilíngue (EN / PT-BR) -->
+            <div style="padding: 12px; border-radius: 12px; background: linear-gradient(135deg, rgba(15,23,42,0.95), rgba(30,41,59,0.95)); border: 1px solid #3b82f6; box-shadow: 0 4px 12px rgba(37,99,235,0.15);">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                        <span style="font-size: 14px;">📱</span>
+                        <span style="font-size: 11px; font-weight: 800; color: #fff; text-transform: uppercase; letter-spacing: 0.4px;">Controle pelo Celular & TTS</span>
+                    </div>
+                    <span id="drawer-remote-status-pill" style="font-size: 9px; font-weight: 800; padding: 2px 7px; border-radius: 999px; background: rgba(59,130,246,0.2); color: #93c5fd;">
+                        Sala Pronta
+                    </span>
+                </div>
+
+                <button id="btn-drawer-show-qr-modal" style="width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid #10b981; background: rgba(16,185,129,0.18); color: #6ee7b7; font-size: 11px; font-weight: 800; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; margin-bottom: 10px;">
+                    📷 Escanear QR Code no Celular (100% Remoto)
+                </button>
+
+                <!-- TTS Bilíngue: Original (EN) vs Tradução (PT-BR) -->
+                <div style="font-size: 10px; font-weight: 700; color: #94a3b8; margin-bottom: 5px; display: flex; align-items: center; justify-content: space-between;">
+                    <span>🔊 Ouvir TTS (Voz Neural):</span>
+                    <div style="display: flex; gap: 4px;">
+                        <button id="btn-tts-lang-en" style="padding: 2px 7px; border-radius: 5px; border: 1px solid #3b82f6; background: #2563eb; color: #fff; font-size: 9.5px; font-weight: 800; cursor: pointer;">🇺🇸 Original EN</button>
+                        <button id="btn-tts-lang-pt" style="padding: 2px 7px; border-radius: 5px; border: 1px solid #475569; background: #0f172a; color: #cbd5e1; font-size: 9.5px; font-weight: 800; cursor: pointer;">🇧🇷 Traduzir PT</button>
+                    </div>
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px;">
+                    <button class="btn-drawer-tts-play" data-sec="all" style="padding: 6px 4px; border-radius: 6px; border: 1px solid #334155; background: #0f172a; color: #e2e8f0; font-size: 10px; font-weight: 700; cursor: pointer;">▶️ Tudo</button>
+                    <button class="btn-drawer-tts-play" data-sec="stem" style="padding: 6px 4px; border-radius: 6px; border: 1px solid #334155; background: #0f172a; color: #e2e8f0; font-size: 10px; font-weight: 700; cursor: pointer;">▶️ Enunc.</button>
+                    <button class="btn-drawer-tts-play" data-sec="choices" style="padding: 6px 4px; border-radius: 6px; border: 1px solid #334155; background: #0f172a; color: #e2e8f0; font-size: 10px; font-weight: 700; cursor: pointer;">▶️ Opções</button>
+                    <button class="btn-drawer-tts-play" data-sec="explanation" style="padding: 6px 4px; border-radius: 6px; border: 1px solid #334155; background: #0f172a; color: #e2e8f0; font-size: 10px; font-weight: 700; cursor: pointer;">▶️ Explic.</button>
+                    <button class="btn-drawer-tts-play" data-sec="objective" style="padding: 6px 4px; border-radius: 6px; border: 1px solid #334155; background: #0f172a; color: #e2e8f0; font-size: 10px; font-weight: 700; cursor: pointer;">▶️ Object.</button>
+                    <button id="btn-drawer-tts-stop" style="padding: 6px 4px; border-radius: 6px; border: 1px solid #7f1d1d; background: rgba(239,68,68,0.15); color: #fca5a5; font-size: 10px; font-weight: 700; cursor: pointer;">⏹️ Parar</button>
+                </div>
+            </div>
+
             <div id="drawer-status-card" style="padding: 14px; border-radius: 12px; background: #1e293b; border: 1px solid #334155;">
                 <!-- Preenchido dinamicamente por atualizarStatusCardQuestaoAtual() -->
             </div>
@@ -1394,19 +1785,6 @@ function criarFlashcardUI() {
             <!-- Seção Dinâmica de Flashcards Sugeridos da Questão (AnKing e Criados) -->
             <div id="drawer-suggested-cards-section" style="display: flex; flex-direction: column; gap: 10px;">
                 <!-- Preenchido dinamicamente por renderizarCardsSugeridosQuestao() -->
-            </div>
-
-            <div style="padding: 12px; border-radius: 12px; background: rgba(30,41,59,0.5); border: 1px solid #334155; font-size: 11px; color: #94a3b8;">
-                <div style="font-weight: 700; color: #cbd5e1; text-transform: uppercase; margin-bottom: 8px; font-size: 10px; letter-spacing: 1px;">Campos da Questão Importados:</div>
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
-                    <div style="background: #0f172a; padding: 6px 8px; border-radius: 6px; border: 1px solid #1e293b; color: #e2e8f0;">✓ Question ID</div>
-                    <div style="background: #0f172a; padding: 6px 8px; border-radius: 6px; border: 1px solid #1e293b; color: #e2e8f0;">✓ Enunciado</div>
-                    <div style="background: #0f172a; padding: 6px 8px; border-radius: 6px; border: 1px solid #1e293b; color: #e2e8f0;">✓ Alternativas</div>
-                    <div style="background: #0f172a; padding: 6px 8px; border-radius: 6px; border: 1px solid #1e293b; color: #e2e8f0;">✓ Explicação</div>
-                    <div style="background: #0f172a; padding: 6px 8px; border-radius: 6px; border: 1px solid #1e293b; color: #e2e8f0;">✓ Subject & System</div>
-                    <div style="background: #0f172a; padding: 6px 8px; border-radius: 6px; border: 1px solid #1e293b; color: #e2e8f0;">✓ Objective / Bottom Line</div>
-                    <div style="grid-column: span 2; background: #0f172a; padding: 6px 8px; border-radius: 6px; border: 1px solid #1e293b; color: #e2e8f0;">✓ Imagens e Links de Imagens</div>
-                </div>
             </div>
         </div>
 
@@ -1419,11 +1797,75 @@ function criarFlashcardUI() {
     document.body.appendChild(drawer);
 
     // Eventos
-    launcher.addEventListener('click', () => {
-        drawer.classList.add('open');
-        launcher.style.display = 'none';
-        atualizarStatusCardQuestaoAtual();
+    const openDrawerTrigger = document.getElementById('qbankly-launcher-open-drawer');
+    if (openDrawerTrigger) {
+        openDrawerTrigger.addEventListener('click', (e) => {
+            e.stopPropagation();
+            drawer.classList.add('open');
+            launcher.style.display = 'none';
+            atualizarStatusCardQuestaoAtual();
+        });
+    }
+
+    const addQueueTrigger = document.getElementById('qbankly-launcher-add-queue');
+    if (addQueueTrigger) {
+        addQueueTrigger.addEventListener('click', (e) => {
+            e.stopPropagation();
+            adicionarQuestaoAtualNaFila(false);
+        });
+    }
+
+    const openRemoteLauncherBtn = document.getElementById('qbankly-launcher-open-remote');
+    if (openRemoteLauncherBtn) {
+        openRemoteLauncherBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            abrirModalQrCodeRemoto();
+        });
+    }
+
+    const openRemoteDrawerHeaderBtn = document.getElementById('qbankly-drawer-open-remote');
+    if (openRemoteDrawerHeaderBtn) {
+        openRemoteDrawerHeaderBtn.addEventListener('click', () => {
+            abrirModalQrCodeRemoto();
+        });
+    }
+
+    const showQrModalBtn = document.getElementById('btn-drawer-show-qr-modal');
+    if (showQrModalBtn) {
+        showQrModalBtn.addEventListener('click', () => {
+            abrirModalQrCodeRemoto();
+        });
+    }
+
+    const btnLangEn = document.getElementById('btn-tts-lang-en');
+    const btnLangPt = document.getElementById('btn-tts-lang-pt');
+    if (btnLangEn && btnLangPt) {
+        btnLangEn.addEventListener('click', () => {
+            definirIdiomaTts('en');
+        });
+        btnLangPt.addEventListener('click', () => {
+            definirIdiomaTts('pt');
+        });
+    }
+
+    drawer.querySelectorAll('.btn-drawer-tts-play').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const sec = btn.getAttribute('data-sec') || 'all';
+            lerSecaoBilingue(sec, ttsIdiomaAtual);
+        });
     });
+
+    const btnTtsStopDrawer = document.getElementById('btn-drawer-tts-stop');
+    if (btnTtsStopDrawer) {
+        btnTtsStopDrawer.addEventListener('click', () => pararLeitura());
+    }
+
+    const openSidePanelBtn = document.getElementById('qbankly-drawer-open-sidepanel');
+    if (openSidePanelBtn) {
+        openSidePanelBtn.addEventListener('click', () => {
+            abrirSidePanelAutomator();
+        });
+    }
 
     document.getElementById('qbankly-drawer-close').addEventListener('click', () => {
         drawer.classList.remove('open');
@@ -1447,7 +1889,10 @@ function mostrarFeedbackDrawer(texto) {
 }
 
 function atualizarStatusCardQuestaoAtual() {
-    const qId = extrairIdQuestaoAtual();
+    const cardData = extrairDadosCompletosQuestao();
+    const qId = cardData.qid || extrairIdQuestaoAtual();
+    const hasApiHit = Boolean(liveApiQuestionCache.has(String(qId)) || (lastInterceptedApiQuestion && String(lastInterceptedApiQuestion.qid) === String(qId)));
+
     const badgeLauncher = document.getElementById('qbankly-launcher-badge');
     if (badgeLauncher) badgeLauncher.innerText = 'Q' + currentQNumberExt;
 
@@ -1460,22 +1905,21 @@ function atualizarStatusCardQuestaoAtual() {
     const statusCard = document.getElementById('drawer-status-card');
     if (!statusCard) return;
 
-    chrome.storage.local.get(['saved_question_cards'], function(res) {
+    chrome.storage.local.get(['saved_question_cards', 'qbankly_session_queue'], function(res) {
         const cardsMap = res.saved_question_cards || {};
         const cardExistente = cardsMap[qId];
+        const queue = Array.isArray(res.qbankly_session_queue) ? res.qbankly_session_queue : [];
+        const isQueued = queue.some((item) => String(item.qid) === String(qId));
 
-        const cardData = extrairDadosCompletosQuestao();
         const val = validarDadosCompletosQuestao(cardData);
-
-        const subSys = extrairSubjectESystem();
         
         // Checklist visual de integridade
         const checklistHtml = `
             <div style="margin-top: 8px; margin-bottom: 8px; padding: 10px; background: rgba(15,23,42,0.9); border-radius: 8px; border: 1px solid #334155; font-size: 11px; line-height: 1.6; color: #94a3b8;">
                 <div style="font-weight: 700; color: #cbd5e1; font-size: 10px; text-transform: uppercase; margin-bottom: 6px; letter-spacing: 0.5px; display: flex; justify-content: space-between; align-items: center;">
-                    <span>Diagnóstico de Campos:</span>
+                    <span>Fonte: <b style="color:${hasApiHit ? '#38bdf8' : '#a78bfa'}">${hasApiHit ? '⚡ API Qbankly JSON' : '🔍 DOM Inteligente'}</b></span>
                     <span style="font-size: 9px; padding: 2px 6px; border-radius: 4px; font-weight: bold; background: ${val.completo ? 'rgba(16,185,129,0.2); color: #34d399;' : 'rgba(239,68,68,0.2); color: #f87171;'}">
-                        ${val.completo ? 'Pronto para Importar' : 'Campos Ocultos'}
+                        ${val.completo ? 'Pronto' : 'Campos Ocultos'}
                     </span>
                 </div>
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px;">
@@ -1483,9 +1927,23 @@ function atualizarStatusCardQuestaoAtual() {
                     <div><span style="color: ${val.status.choices ? '#34d399' : '#f87171'}">${val.status.choices ? '✓' : '✗'}</span> Alternativas</div>
                     <div><span style="color: ${val.status.explanation ? '#34d399' : '#f87171'}">${val.status.explanation ? '✓' : '✗'}</span> Explicação</div>
                     <div><span style="color: ${val.status.objective ? '#34d399' : '#f87171'}">${val.status.objective ? '✓' : '✗'}</span> Objective</div>
-                    <div><span style="color: ${val.status.subject ? '#34d399' : '#f87171'}">${val.status.subject ? '✓' : '✗'}</span> Subject: <b style="color:#60a5fa">${subSys.subject || '---'}</b></div>
-                    <div><span style="color: ${val.status.system ? '#34d399' : '#f87171'}">${val.status.system ? '✓' : '✗'}</span> System: <b style="color:#60a5fa">${subSys.system || 'Oculto'}</b></div>
+                    <div><span style="color: ${val.status.subject ? '#34d399' : '#f87171'}">${val.status.subject ? '✓' : '✗'}</span> Subj: <b style="color:#60a5fa">${cardData.subject || '---'}</b></div>
+                    <div><span style="color: ${val.status.system ? '#34d399' : '#f87171'}">${val.status.system ? '✓' : '✗'}</span> Syst: <b style="color:#60a5fa">${cardData.system || 'Oculto'}</b></div>
                 </div>
+            </div>
+        `;
+
+        const queueActionsHtml = `
+            <div style="display: flex; gap: 5px; margin-top: 6px;">
+                <button id="btn-drawer-add-queue" style="flex: 1; padding: 8px 8px; border-radius: 8px; border: 1px solid ${isQueued ? '#10b981' : '#eab308'}; background: ${isQueued ? 'rgba(16,185,129,0.15)' : 'rgba(234,179,8,0.15)'}; color: ${isQueued ? '#34d399' : '#fde047'}; font-size: 10.5px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 4px;">
+                    ${isQueued ? `✓ Na Fila (${queue.length})` : `📌 + Fila (${queue.length})`}
+                </button>
+                <button id="btn-drawer-copy-md" style="padding: 8px 9px; border-radius: 8px; border: 1px solid #38bdf8; background: rgba(14,165,233,0.15); color: #7dd3fc; font-size: 10.5px; font-weight: 800; cursor: pointer;" title="Copiar Markdown (.MD) completo desta questão agora">
+                    📋 Copiar .MD
+                </button>
+                <button id="btn-drawer-sidepanel-batch" style="padding: 8px 9px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #e2e8f0; font-size: 10.5px; font-weight: 700; cursor: pointer;" title="Abrir Exportação em Lote (.md)">
+                    📥 Lote
+                </button>
             </div>
         `;
 
@@ -1509,6 +1967,7 @@ function atualizarStatusCardQuestaoAtual() {
                         📝 Criar Nota
                     </button>
                 </div>
+                ${queueActionsHtml}
             `;
         } else {
             statusCard.innerHTML = `
@@ -1522,11 +1981,11 @@ function atualizarStatusCardQuestaoAtual() {
 
                 ${!val.completo ? `
                     <div style="margin-bottom: 10px; padding: 8px 10px; background: rgba(239,68,68,0.1); border: 1px solid rgba(239,68,68,0.3); border-radius: 8px; font-size: 10px; color: #fca5a5; line-height: 1.4;">
-                        ⚠️ <b>Aviso:</b> Responda a questão e clique em "Click to Show" para liberar todos os dados antes de importar.
+                        ⚠️ <b>Aviso:</b> Responda a questão ou clique em "Click to Show" para liberar os dados.
                     </div>
                 ` : ''}
 
-                <div style="display: flex; gap: 6px; margin-bottom: 8px;">
+                <div style="display: flex; gap: 6px; margin-bottom: 4px;">
                     ${!val.status.system ? `
                         <button id="btn-revelar-campos" style="flex: 1; padding: 8px 10px; border-radius: 8px; border: 1px solid #475569; background: #1e293b; color: #38bdf8; font-size: 11px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 4px;">
                             🔍 Revelar
@@ -1539,6 +1998,7 @@ function atualizarStatusCardQuestaoAtual() {
                         📝 Criar Nota
                     </button>
                 </div>
+                ${queueActionsHtml}
             `;
         }
 
@@ -1549,7 +2009,7 @@ function atualizarStatusCardQuestaoAtual() {
                 mostrarFeedbackDrawer(`🔍 Botões 'Click to Show' acionados (${count}). Atualizando...`);
                 setTimeout(() => {
                     atualizarStatusCardQuestaoAtual();
-                    autoImportarQuestaoSeNavegou();
+                    autoImportarQuestaoSeNavegou(true);
                 }, 400);
             });
         }
@@ -1562,6 +2022,26 @@ function atualizarStatusCardQuestaoAtual() {
         const btnCriarNota = document.getElementById('btn-criar-nota');
         if (btnCriarNota) {
             btnCriarNota.addEventListener('click', executarCriacaoNota);
+        }
+
+        const btnAddQueue = document.getElementById('btn-drawer-add-queue');
+        if (btnAddQueue) {
+            btnAddQueue.addEventListener('click', () => {
+                adicionarQuestaoAtualNaFila(false);
+                setTimeout(() => atualizarStatusCardQuestaoAtual(), 250);
+            });
+        }
+
+        const btnCopyMd = document.getElementById('btn-drawer-copy-md');
+        if (btnCopyMd) {
+            btnCopyMd.addEventListener('click', () => {
+                copiarMarkdownQuestaoAtual();
+            });
+        }
+
+        const btnOpenBatch = document.getElementById('btn-drawer-sidepanel-batch');
+        if (btnOpenBatch) {
+            btnOpenBatch.addEventListener('click', abrirSidePanelAutomator);
         }
 
         // Renderiza cards sugeridos (AnKing / Criados) para a questão atual
@@ -1770,7 +2250,11 @@ function initExtensionCardsSync() {
             if (event.data.type === 'USMLE_CARDS_CATALOG_SYNC' && Array.isArray(event.data.cards)) {
                 rebuildExtensionCardsIndex(event.data.cards);
                 if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-                    chrome.storage.local.set({ cardblocks_qbank_cards: event.data.cards, last_connected_app_url: window.location.origin });
+                    const updateObj = { cardblocks_qbank_cards: event.data.cards };
+                    if (isPaginaApplet() && !isDominioQBankExterno()) {
+                        updateObj.last_connected_app_url = window.location.origin;
+                    }
+                    chrome.storage.local.set(updateObj);
                 }
                 renderizarCardsSugeridosQuestao();
             }
@@ -1781,15 +2265,18 @@ function initExtensionCardsSync() {
     window.addEventListener('message', (event) => {
         if (event.data && event.data.type === 'USMLE_CARDS_CATALOG_SYNC' && Array.isArray(event.data.cards)) {
             rebuildExtensionCardsIndex(event.data.cards);
+            const validAppOrigin = isPaginaApplet() && !isDominioQBankExterno() ? window.location.origin : undefined;
             if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-                chrome.storage.local.set({ cardblocks_qbank_cards: event.data.cards, last_connected_app_url: window.location.origin });
+                const updateObj = { cardblocks_qbank_cards: event.data.cards };
+                if (validAppOrigin) updateObj.last_connected_app_url = validAppOrigin;
+                chrome.storage.local.set(updateObj);
             }
             if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
                 try {
                     chrome.runtime.sendMessage({
                         type: 'STORE_CARDS_CATALOG',
                         cards: event.data.cards,
-                        appUrl: window.location.origin
+                        appUrl: validAppOrigin
                     }, () => {});
                 } catch(e) {}
             }
@@ -1802,7 +2289,11 @@ function initExtensionCardsSync() {
         if (detail && Array.isArray(detail.cards)) {
             rebuildExtensionCardsIndex(detail.cards);
             if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-                chrome.storage.local.set({ cardblocks_qbank_cards: detail.cards, last_connected_app_url: window.location.origin });
+                const updateObj = { cardblocks_qbank_cards: detail.cards };
+                if (isPaginaApplet() && !isDominioQBankExterno()) {
+                    updateObj.last_connected_app_url = window.location.origin;
+                }
+                chrome.storage.local.set(updateObj);
             }
             renderizarCardsSugeridosQuestao();
         }
@@ -2395,68 +2886,89 @@ async function tocarAtual() {
 
     atualizarBarraUI('tocando');
     const item = filaDeLeitura[indiceLeitura];
-    let textToSpeak = item.text;
+    const isPt = item.lang === 'pt' || item.isTranslatedPt === true;
+    let textToSpeak = (item.text || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
     
     if (item.node) {
-        item.node.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        const existingSpans = item.node.querySelectorAll('.palavra-lida');
-        existingSpans.forEach(span => {
-            const parent = span.parentNode;
-            while(span.firstChild) parent.insertBefore(span.firstChild, span);
-            parent.removeChild(span);
-        });
-        
-        const walker = document.createTreeWalker(item.node, NodeFilter.SHOW_TEXT, null, false);
-        let textNodes = [];
-        while(walker.nextNode()) {
-            const pTag = walker.currentNode.parentNode.tagName.toLowerCase();
-            if (pTag !== 'script' && pTag !== 'style' && walker.currentNode.nodeValue.trim() !== '') textNodes.push(walker.currentNode);
-        }
+        try {
+            item.node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } catch (e) {}
 
-        textToSpeak = "";
-        textNodes.forEach(textNode => {
-            const parts = textNode.nodeValue.split(/(\s+)/);
-            const fragment = document.createDocumentFragment();
-            parts.forEach(part => {
-                if (part.trim() === '') {
-                    fragment.appendChild(document.createTextNode(part)); textToSpeak += part;
-                } else {
-                    const span = document.createElement('span'); span.textContent = part; span.className = 'palavra-lida';
-                    currentWordSpans.push({ span: span, index: textToSpeak.length });
-                    textToSpeak += part; fragment.appendChild(span);
-                }
+        if (isPt) {
+            item.node.classList.add('voz-highlight');
+        } else {
+            const existingSpans = item.node.querySelectorAll('.palavra-lida');
+            existingSpans.forEach(span => {
+                const parent = span.parentNode;
+                while(span.firstChild) parent.insertBefore(span.firstChild, span);
+                parent.removeChild(span);
             });
-            if (!textToSpeak.match(/\s$/)) { textToSpeak += " "; fragment.appendChild(document.createTextNode(" ")); }
-            textNode.parentNode.replaceChild(fragment, textNode);
-        });
+            
+            const walker = document.createTreeWalker(item.node, NodeFilter.SHOW_TEXT, null, false);
+            let textNodes = [];
+            while(walker.nextNode()) {
+                const pTag = walker.currentNode.parentNode.tagName.toLowerCase();
+                if (pTag !== 'script' && pTag !== 'style' && walker.currentNode.nodeValue.trim() !== '') textNodes.push(walker.currentNode);
+            }
+
+            if (textNodes.length > 0) {
+                textToSpeak = "";
+                textNodes.forEach(textNode => {
+                    const parts = textNode.nodeValue.split(/(\s+)/);
+                    const fragment = document.createDocumentFragment();
+                    parts.forEach(part => {
+                        if (part.trim() === '') {
+                            fragment.appendChild(document.createTextNode(part)); textToSpeak += part;
+                        } else {
+                            const span = document.createElement('span'); span.textContent = part; span.className = 'palavra-lida';
+                            currentWordSpans.push({ span: span, index: textToSpeak.length });
+                            textToSpeak += part; fragment.appendChild(span);
+                        }
+                    });
+                    if (!textToSpeak.match(/\s$/)) { textToSpeak += " "; fragment.appendChild(document.createTextNode(" ")); }
+                    textNode.parentNode.replaceChild(fragment, textNode);
+                });
+            }
+        }
     }
 
     const vozes = await obterVozesAsync(); 
     currentUtterance = new SpeechSynthesisUtterance(textToSpeak);
     
-    let vozEncontrada = false;
-    if (configAtual.vozEscolhida && configAtual.vozEscolhida !== 'default') {
-        const voz = vozes.find(v => v.name === configAtual.vozEscolhida);
-        if (voz) { currentUtterance.voice = voz; vozEncontrada = true; }
-    }
-    if (!vozEncontrada) {
-        const nomesDesejados = ["Ava", "Andrew", "Emma", "Brian"];
-        const vozPreferencial = vozes.find(v => nomesDesejados.some(n => v.name.includes(n)) && v.name.includes('Online'));
-        if (vozPreferencial) currentUtterance.voice = vozPreferencial; else currentUtterance.lang = 'en-US'; 
+    if (isPt) {
+        const vozPT =
+            vozes.find(v => v.lang.toLowerCase().includes('pt-br') && (v.name.includes('Natural') || v.name.includes('Online') || v.name.includes('Francisca') || v.name.includes('Antonio') || v.name.includes('Thalita'))) ||
+            vozes.find(v => v.lang.toLowerCase().includes('pt-br')) ||
+            vozes.find(v => v.lang.toLowerCase().includes('pt'));
+        if (vozPT) currentUtterance.voice = vozPT;
+        currentUtterance.lang = 'pt-BR';
+    } else {
+        let vozEncontrada = false;
+        if (configAtual.vozEscolhida && configAtual.vozEscolhida !== 'default') {
+            const voz = vozes.find(v => v.name === configAtual.vozEscolhida);
+            if (voz) { currentUtterance.voice = voz; vozEncontrada = true; }
+        }
+        if (!vozEncontrada) {
+            const nomesDesejados = ["Ava", "Andrew", "Emma", "Brian"];
+            const vozPreferencial = vozes.find(v => nomesDesejados.some(n => v.name.includes(n)) && v.name.includes('Online'));
+            if (vozPreferencial) currentUtterance.voice = vozPreferencial; else currentUtterance.lang = 'en-US'; 
+        }
     }
     
-    currentUtterance.rate = parseFloat(configAtual.velocidadeVoz) || 1.1;
+    currentUtterance.rate = item.rate || parseFloat(configAtual.velocidadeVoz) || 1.1;
 
-    currentUtterance.onboundary = (event) => {
-        if (event.name === 'word') {
-            limparDestaques();
-            let spanAtual = null;
-            for (let i = currentWordSpans.length - 1; i >= 0; i--) {
-                if (event.charIndex >= currentWordSpans[i].index) { spanAtual = currentWordSpans[i].span; break; }
+    if (!isPt) {
+        currentUtterance.onboundary = (event) => {
+            if (event.name === 'word') {
+                limparDestaques();
+                let spanAtual = null;
+                for (let i = currentWordSpans.length - 1; i >= 0; i--) {
+                    if (event.charIndex >= currentWordSpans[i].index) { spanAtual = currentWordSpans[i].span; break; }
+                }
+                if (spanAtual) spanAtual.classList.add('voz-highlight');
             }
-            if (spanAtual) spanAtual.classList.add('voz-highlight');
-        }
-    };
+        };
+    }
 
     currentUtterance.onend = () => { if(!isPaused) { indiceLeitura++; tocarAtual(); } };
     currentUtterance.onerror = () => { limparDestaques(); };
@@ -2465,7 +2977,7 @@ async function tocarAtual() {
 
 function iniciarFila(itens) {
     pararLeitura(); 
-    if (itens.length === 0) return;
+    if (!itens || itens.length === 0) return;
     filaDeLeitura = itens; indiceLeitura = 0; tocarAtual();
 }
 
@@ -2624,7 +3136,7 @@ function getBlocosDeTexto(container) {
 }
 
 function extrairEnunciadoParaFila() {
-    // 1. Tenta seletores diretos de enunciados de Q-Banks
+    // 1. Tenta seletores diretos de enunciados de Q-Banks (no Qbankly /test, pode haver mais de um div.!text-ink: o 1º é o stem e o 2º é a explicação)
     const seletoresStem = [
         '.max-w-5xl div.\\!text-ink',
         '[class*="questionBody"]',
@@ -2638,30 +3150,53 @@ function extrairEnunciadoParaFila() {
         'article.question',
         '.case-study'
     ];
+    const choicesAnchor = document.querySelector(
+        '.choices-container, .answer-choices, table.choices, table:has([role="radio"]), table:has(input[type="radio"])'
+    );
+
     for (let sel of seletoresStem) {
         try {
-            const el = document.querySelector(sel);
-            if (el && ((el.innerText && el.innerText.trim().length > 20) || el.querySelector('img, table'))) {
-                const formattedHtml = limparEFormatarConteudoHtml(el);
-                if (formattedHtml && formattedHtml.length > 15) {
-                    return [{ text: formattedHtml, node: el }];
+            const els = Array.from(document.querySelectorAll(sel));
+            for (const el of els) {
+                // Ignora se este bloco estiver DEPOIS da tabela de alternativas (pois seria a explicação!)
+                if (
+                    choicesAnchor &&
+                    !el.contains(choicesAnchor) &&
+                    Boolean(choicesAnchor.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)
+                ) {
+                    continue;
+                }
+                if (el && ((el.innerText && el.innerText.trim().length > 20) || el.querySelector('img, table'))) {
+                    const formattedHtml = limparEFormatarConteudoHtml(el);
+                    if (formattedHtml && formattedHtml.length > 15) {
+                        return [{ text: formattedHtml, node: el }];
+                    }
                 }
             }
         } catch(e) {}
     }
 
-    // 2. Fallback inteligente para UWorld real (parágrafos clínicos antes das opções)
-    const elements = Array.from(document.querySelectorAll('p, div'));
+    // 2. Fallback inteligente para UWorld / Qbankly (parágrafos clínicos e tabelas de exames antes das opções)
+    const elements = Array.from(document.querySelectorAll('p, table.table-default-style, div'));
     const blocosStem = [];
     for (let el of elements) {
+        if (
+            choicesAnchor &&
+            (choicesAnchor === el ||
+                choicesAnchor.contains(el) ||
+                Boolean(choicesAnchor.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING))
+        ) {
+            continue;
+        }
         const txt = (el.innerText || '').trim();
         const hasImg = Boolean(el.querySelector('img'));
-        if ((txt.length > 40 || hasImg) && !txt.includes('Clear highlights') && !txt.includes('Mark Question') && !txt.includes('Item ') && !txt.includes('Question Id:')) {
+        const isLabTable = el.tagName === 'TABLE' && !el.querySelector('[role="radio"], input[type="radio"]');
+        if ((txt.length > 40 || hasImg || isLabTable) && !txt.includes('Clear highlights') && !txt.includes('Mark Question') && !txt.includes('Item ') && !txt.includes('Question Id:')) {
             const hasChoiceHeader = /(?:Options|Alternativas|Educational objective)/i.test(txt);
-            if (!hasChoiceHeader && !el.querySelector('table.choices, tr, input[type="radio"]')) {
+            if (!hasChoiceHeader && !el.querySelector('table.choices, [role="radio"], input[type="radio"]')) {
                 const jaAdicionado = blocosStem.some(b => b.node && (b.node.contains(el) || el.contains(b.node)));
                 if (!jaAdicionado) {
-                    const formatted = limparEFormatarConteudoHtml(el);
+                    const formatted = el.tagName === 'TABLE' ? limparEFormatarTabelaHtml(el) : limparEFormatarConteudoHtml(el);
                     blocosStem.push({ text: formatted || txt, node: el });
                 }
             }
@@ -2724,6 +3259,13 @@ function extrairAlternativasDetalhadas() {
                 letter = letterMatch[1].toUpperCase();
             }
 
+            // A.2 Detectar porcentagem de acerto da alternativa se exibida ex: "(64%)" ou "64%"
+            let correctPercentage = undefined;
+            const pctMatch = rowText.match(/\(?(\d{1,3})%\)?/);
+            if (pctMatch && pctMatch[1]) {
+                correctPercentage = parseInt(pctMatch[1], 10);
+            }
+
             // B. Detectar texto e colunas da alternativa
             let text = '';
             
@@ -2778,7 +3320,14 @@ function extrairAlternativasDetalhadas() {
                     .trim();
             }
 
-            // C. Detectar se é a alternativa correta
+            // C. Detectar se foi selecionada pelo usuário
+            const isSelected = Boolean(
+                tr.querySelector(
+                    '[role="radio"][aria-checked="true"], input[type="radio"]:checked, div.bg-red-600, [class*="bg-red"], svg.lucide-x, svg[class*="text-red"], path[d*="M18 6 6 18"], [class*="bg-[#004976]"]'
+                )
+            );
+
+            // D. Detectar se é a alternativa correta
             let isCorrect = false;
 
             if (explicitCorrectFromBanner && letter === explicitCorrectFromBanner) {
@@ -2800,11 +3349,8 @@ function extrairAlternativasDetalhadas() {
                 }
             }
 
-            if (!isCorrect && isQuestionMarkedCorrectOnPage && !isQuestionMarkedIncorrectOnPage) {
-                const isSelectedRadio = tr.querySelector('[role="radio"][aria-checked="true"], input[type="radio"]:checked, [class*="bg-[#004976]"], [class*="bg-blue"]');
-                if (isSelectedRadio) {
-                    isCorrect = true;
-                }
+            if (!isCorrect && isQuestionMarkedCorrectOnPage && !isQuestionMarkedIncorrectOnPage && isSelected) {
+                isCorrect = true;
             }
 
             if (!isCorrect && (rowText.includes('✓') || rowText.includes('✔'))) {
@@ -2814,9 +3360,13 @@ function extrairAlternativasDetalhadas() {
             if (text && text.length > 0) {
                 list.push({
                     id: `alt-${idx + 1}`,
+                    answerid: idx + 1,
                     letter,
                     text,
-                    isCorrect
+                    isCorrect,
+                    isSelected,
+                    correctPercentage,
+                    percentage: correctPercentage !== undefined ? `${correctPercentage}%` : undefined
                 });
             }
         });
@@ -2831,6 +3381,8 @@ function extrairAlternativasDetalhadas() {
                 const txt = (el.innerText || '').trim();
                 const m = txt.match(/^([A-H])[\.\)]\s+(.*)$/);
                 if (m && txt.length < 350) {
+                    const pctM = m[2].match(/\(?(\d{1,3})%\)?/);
+                    const pctVal = pctM ? parseInt(pctM[1], 10) : undefined;
                     const cleanText = m[2].replace(/\s*\(\d+%\)\s*$/, '').trim();
                     const letter = m[1].toUpperCase();
                     let isCorr = false;
@@ -2842,9 +3394,13 @@ function extrairAlternativasDetalhadas() {
                     if (!matched.some(c => c.letter === letter)) {
                         matched.push({
                             id: `alt-${matched.length + 1}`,
+                            answerid: matched.length + 1,
                             letter,
                             text: cleanText,
-                            isCorrect: isCorr
+                            isCorrect: isCorr,
+                            isSelected: false,
+                            correctPercentage: pctVal,
+                            percentage: pctVal !== undefined ? `${pctVal}%` : undefined
                         });
                     }
                 }
@@ -2925,6 +3481,18 @@ function obterContainerExplicacao() {
     const direct = document.querySelector('.explanation, [class*="explanation" i], [id*="explanation" i], [data-testid*="explanation" i]');
     if (direct) return direct;
 
+    // 1.5 No Qbankly /test, o 2º bloco .max-w-5xl div.!text-ink (após a tabela de alternativas) é o container exato da explicação
+    const choicesAnchor = document.querySelector(
+        '.choices-container, .answer-choices, table.choices, table:has([role="radio"]), table:has(input[type="radio"])'
+    );
+    const inkBlocks = Array.from(document.querySelectorAll('.max-w-5xl div.\\!text-ink'));
+    if (choicesAnchor && inkBlocks.length > 0) {
+        const postChoicesBlock = inkBlocks.find(
+            (b) => !b.contains(choicesAnchor) && Boolean(choicesAnchor.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
+        );
+        if (postChoicesBlock) return postChoicesBlock;
+    }
+
     // 2. Tab ou texto "Explanation"
     const expTab = Array.from(document.querySelectorAll('span, li, button, h2, h3, h4, div')).find(el => 
         /^\s*Explanation\s*$/i.test((el.textContent || '').trim())
@@ -2946,6 +3514,9 @@ function obterContainerExplicacao() {
 function extrairExplicacaoParaFila() {
     const objHeader = encontrarCabecalhoObjetivo();
     const expContainer = obterContainerExplicacao();
+    const choicesAnchor = document.querySelector(
+        '.choices-container, .answer-choices, table.choices, table:has([role="radio"]), table:has(input[type="radio"])'
+    );
     const itens = [];
     const processedNodes = new Set();
 
@@ -2954,6 +3525,18 @@ function extrairExplicacaoParaFila() {
 
     for (let el of allElements) {
         if (processedNodes.has(el)) continue;
+
+        // Se o expContainer caiu em fallback amplo (main/body), ignora tudo que vier ANTES ou DENTRO da tabela de alternativas!
+        if (choicesAnchor) {
+            if (
+                choicesAnchor === el ||
+                choicesAnchor.contains(el) ||
+                el.contains(choicesAnchor) ||
+                Boolean(el.compareDocumentPosition(choicesAnchor) & Node.DOCUMENT_POSITION_FOLLOWING)
+            ) {
+                continue;
+            }
+        }
 
         // Se o elemento está dentro de uma tabela já processada
         if (el.closest('table') && el.tagName !== 'TABLE') continue;
@@ -3127,14 +3710,146 @@ function extrairObjetivoParaFila() {
     return itens.length > 0 ? itens : [{ text: "Educational objective not found.", node: null }];
 }
 
-function lerEnunciado() { iniciarFila(extrairEnunciadoParaFila()); }
-function lerAlternativas() { iniciarFila(extrairAlternativasParaFila()); }
-function lerQuestaoCompleta() { iniciarFila([...extrairEnunciadoParaFila(), ...extrairAlternativasParaFila()]); }
+// =========================================================================
+// MOTOR DE TTS BILÍNGUE (INGLÊS ORIGINAL EN-US + TRADUÇÃO PORTUGUÊS PT-BR)
+// =========================================================================
+let ttsIdiomaAtual = 'en'; // 'en' | 'pt'
+let ttsSecaoAtual = 'all';
+const cacheTraducoesPtPorQid = new Map();
 
-// --- Automação ---
+function definirIdiomaTts(lang) {
+    ttsIdiomaAtual = lang === 'pt' ? 'pt' : 'en';
+    const btnEn = document.getElementById('btn-tts-lang-en');
+    const btnPt = document.getElementById('btn-tts-lang-pt');
+    if (btnEn && btnPt) {
+        if (ttsIdiomaAtual === 'pt') {
+            btnPt.style.background = '#059669';
+            btnPt.style.borderColor = '#10b981';
+            btnPt.style.color = '#fff';
+            btnEn.style.background = '#0f172a';
+            btnEn.style.borderColor = '#475569';
+            btnEn.style.color = '#cbd5e1';
+        } else {
+            btnEn.style.background = '#2563eb';
+            btnEn.style.borderColor = '#3b82f6';
+            btnEn.style.color = '#fff';
+            btnPt.style.background = '#0f172a';
+            btnPt.style.borderColor = '#475569';
+            btnPt.style.color = '#cbd5e1';
+        }
+    }
+    mostrarFeedbackDrawer(
+        ttsIdiomaAtual === 'pt'
+            ? '🇧🇷 TTS configurado para Tradução em Português (PT-BR)!'
+            : '🇺🇸 TTS configurado para Inglês Original (EN-US)!'
+    );
+}
+
+async function traduzirTextoParaPortugues(textoOriginal, cacheKey = '') {
+    if (!textoOriginal || typeof textoOriginal !== 'string') return '';
+    const limpo = textoOriginal.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!limpo) return '';
+
+    if (cacheKey && cacheTraducoesPtPorQid.has(cacheKey)) {
+        return cacheTraducoesPtPorQid.get(cacheKey);
+    }
+
+    // 1. Tenta via Background Service Worker (imune a CSP da página)
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+        try {
+            const resp = await new Promise((resolve) => {
+                chrome.runtime.sendMessage(
+                    { type: 'REMOTE_TRANSLATE_TEXT', text: limpo },
+                    (r) => resolve(r)
+                );
+            });
+            if (resp && resp.success && resp.translatedText) {
+                if (cacheKey) cacheTraducoesPtPorQid.set(cacheKey, resp.translatedText);
+                return resp.translatedText;
+            }
+        } catch (e) {}
+    }
+
+    // 2. Fallback direto via Google Translate GTX
+    try {
+        const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=pt&dt=t&q=${encodeURIComponent(
+            limpo.slice(0, 1800)
+        )}`;
+        const res = await fetch(url);
+        if (res.ok) {
+            const json = await res.json();
+            if (Array.isArray(json) && Array.isArray(json[0])) {
+                const traduzido = json[0].map((seg) => (seg && seg[0] ? seg[0] : '')).join('');
+                if (cacheKey) cacheTraducoesPtPorQid.set(cacheKey, traduzido);
+                return traduzido;
+            }
+        }
+    } catch (e) {}
+
+    return limpo;
+}
+
+async function lerSecaoBilingue(secao = 'all', idioma = ttsIdiomaAtual, customRate = null) {
+    ttsSecaoAtual = secao;
+    let rawItens = [];
+    if (secao === 'stem') rawItens = extrairEnunciadoParaFila();
+    else if (secao === 'choices') rawItens = extrairAlternativasParaFila();
+    else if (secao === 'explanation') rawItens = extrairExplicacaoParaFila();
+    else if (secao === 'objective') rawItens = extrairObjetivoParaFila();
+    else rawItens = [...extrairEnunciadoParaFila(), ...extrairAlternativasParaFila()];
+
+    if (!rawItens || rawItens.length === 0) return;
+
+    if (idioma !== 'pt') {
+        const enItens = rawItens.map((it) => ({
+            ...it,
+            lang: 'en',
+            rate: customRate || parseFloat(configAtual.velocidadeVoz) || 1.1
+        }));
+        iniciarFila(enItens);
+        return;
+    }
+
+    // Modo Traduzido PT-BR
+    const qId = extrairIdQuestaoAtual() || 'Q';
+    mostrarToastFlutuante('🇧🇷 <b>Traduzindo para Português...</b> Iniciando leitura neural PT-BR.', 'info');
+
+    const ptItens = [];
+    for (let i = 0; i < rawItens.length; i++) {
+        const item = rawItens[i];
+        const rawTxt = (item.text || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        if (!rawTxt) continue;
+        const key = `${qId}:${secao}:${i}:${rawTxt.slice(0, 40)}`;
+        const translated = await traduzirTextoParaPortugues(rawTxt, key);
+        ptItens.push({
+            text: translated || rawTxt,
+            node: item.node || null,
+            lang: 'pt',
+            isTranslatedPt: true,
+            rate: customRate || parseFloat(configAtual.velocidadeVoz) || 1.15
+        });
+    }
+
+    if (ptItens.length > 0) {
+        iniciarFila(ptItens);
+    }
+}
+
+function lerEnunciado() { lerSecaoBilingue('stem', ttsIdiomaAtual); }
+function lerAlternativas() { lerSecaoBilingue('choices', ttsIdiomaAtual); }
+function lerQuestaoCompleta() { lerSecaoBilingue('all', ttsIdiomaAtual); }
+
+// --- Automação Completa do Q-Bank (Local & Controle Remoto Mobile) ---
+let struckChoicesByQid = new Map();
+
+function obterStruckChoicesAtual() {
+    const qId = extrairIdQuestaoAtual() || 'Q';
+    return struckChoicesByQid.get(qId) || [];
+}
+
 function processarSubmit() {
     const botoes = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]'));
-    const btnSubmit = botoes.find(b => /^(?:Submit|Confirm|Confirmar|Responder|Check\s*Answer)$/i.test((b.textContent || b.getAttribute('value') || '').trim()));
+    const btnSubmit = botoes.find(b => /^(?:Submit|Confirm|Confirmar|Responder|Check\s*Answer|Submit\s*Answer)$/i.test((b.textContent || b.getAttribute('value') || '').trim()));
     if (btnSubmit && !btnSubmit.disabled) {
         const currentText = extrairEnunciadoParaFila().map(i => i.text).join(" ");
         btnSubmit.click();
@@ -3144,6 +3859,7 @@ function processarSubmit() {
 
         // Dispara captura enriquecida da questão após responder (Modo Tutored)
         agendarCapturaAposSubmit();
+        setTimeout(() => sincronizarEstadoComControleRemoto(true), 250);
 
         let tentativas = 0;
         const checkInterval = setInterval(() => {
@@ -3152,6 +3868,7 @@ function processarSubmit() {
             if (alertDiv) {
                 clearInterval(checkInterval);
                 agendarCapturaAposSubmit();
+                setTimeout(() => sincronizarEstadoComControleRemoto(true), 150);
                 const resultText = alertDiv.innerText.toLowerCase();
                 if (resultText.includes('correct') && !resultText.includes('incorrect')) falarFeedback("Você acertou a questão.");
                 else if (resultText.includes('incorrect')) falarFeedback("Você errou a questão.");
@@ -3162,53 +3879,587 @@ function processarSubmit() {
             if (newText !== currentText && newText !== "Question text not found.") {
                 clearInterval(checkInterval); playBeep(true);
                 agendarCapturaAposSubmit();
+                setTimeout(() => sincronizarEstadoComControleRemoto(true), 150);
                 if (configAtual.autoRead) setTimeout(() => lerQuestaoCompleta(), 1500);
                 return;
             }
             if (tentativas > 25) {
                 clearInterval(checkInterval);
                 agendarCapturaAposSubmit();
+                sincronizarEstadoComControleRemoto(true);
             }
         }, 200);
-    } else falarFeedback("Selecione uma alternativa antes de enviar.");
+    } else {
+        falarFeedback("Selecione uma alternativa antes de enviar.");
+    }
 }
 
-function selecionarAlternativa(letraDesejada) {
-    const linhasAlternativas = document.querySelectorAll('tr.cursor-pointer, [role="radio"], .choice-row');
+function selecionarAlternativa(letraDesejada, silent = false) {
+    if (!letraDesejada) return false;
+    const targetLetter = String(letraDesejada).trim().toUpperCase();
+    const targetIdx = targetLetter.charCodeAt(0) - 65;
+
+    const linhasAlternativas = Array.from(
+        document.querySelectorAll('table tbody tr, table.choices tr, tr.cursor-pointer, .choice-row, [class*="alternative"], [role="radio"]')
+    );
+
+    const validRows = linhasAlternativas.filter(tr => {
+        const txt = (tr.innerText || '').trim();
+        return /^[A-H][\.\)]|^\s*[A-H]\s*[\.\)]/m.test(txt) || tr.querySelector('[role="radio"], input[type="radio"]');
+    });
+
     let encontrou = false;
-    linhasAlternativas.forEach(linha => {
-        const spanLetra = linha.querySelector('span.font-normal, [class*="letter"], b, strong');
-        if (spanLetra && spanLetra.innerText.toLowerCase().includes(letraDesejada)) {
-            linha.click(); playBeep(true); encontrou = true;
+
+    for (let i = 0; i < validRows.length; i++) {
+        const linha = validRows[i];
+        const rowTxt = (linha.innerText || '').trim();
+        const spanLetra = linha.querySelector('td:first-child span, span.font-normal, [class*="letter"], b, strong');
+        const letraDetectadaMatch =
+            rowTxt.match(/^\s*([A-H])[\.\)]/m) ||
+            (spanLetra ? (spanLetra.innerText || '').match(/^\s*([A-H])[\.\)]?/i) : null);
+        const letraLinha = letraDetectadaMatch && letraDetectadaMatch[1]
+            ? letraDetectadaMatch[1].toUpperCase()
+            : String.fromCharCode(65 + i);
+
+        if (letraLinha === targetLetter || (i === targetIdx && !letraDetectadaMatch)) {
+            const radio = linha.querySelector('[role="radio"], input[type="radio"], td:first-child');
+            if (radio && radio !== linha) {
+                try { radio.click(); } catch (e) {}
+            }
+            try { linha.click(); } catch (e) {}
+            playBeep(true);
+            encontrou = true;
+            break;
+        }
+    }
+
+    if (!encontrou && !silent) {
+        falarFeedback(`Alternativa ${targetLetter} não encontrada.`);
+    }
+    setTimeout(() => sincronizarEstadoComControleRemoto(true), 120);
+    return encontrou;
+}
+
+function riscarAlternativa(letraDesejada) {
+    if (!letraDesejada) return false;
+    const targetLetter = String(letraDesejada).trim().toUpperCase();
+    const qId = extrairIdQuestaoAtual() || 'Q';
+    const currentStruck = new Set(struckChoicesByQid.get(qId) || []);
+
+    if (currentStruck.has(targetLetter)) {
+        currentStruck.delete(targetLetter);
+    } else {
+        currentStruck.add(targetLetter);
+    }
+    struckChoicesByQid.set(qId, Array.from(currentStruck));
+
+    // Aplica efeito visual de riscado / strike-through na página do Q-Bank
+    const linhas = Array.from(document.querySelectorAll('table tbody tr, table.choices tr, tr.cursor-pointer, .choice-row'));
+    const validRows = linhas.filter(tr => {
+        const txt = (tr.innerText || '').trim();
+        return /^[A-H][\.\)]|^\s*[A-H]\s*[\.\)]/m.test(txt) || tr.querySelector('[role="radio"], input[type="radio"]');
+    });
+
+    validRows.forEach((tr, idx) => {
+        const rowTxt = (tr.innerText || '').trim();
+        const m = rowTxt.match(/^\s*([A-H])[\.\)]/m);
+        const letter = m && m[1] ? m[1].toUpperCase() : String.fromCharCode(65 + idx);
+        if (letter === targetLetter) {
+            const isNowStruck = currentStruck.has(targetLetter);
+            tr.style.textDecoration = isNowStruck ? 'line-through' : '';
+            tr.style.opacity = isNowStruck ? '0.45' : '1';
         }
     });
-    if (!encontrou) falarFeedback(`Alternativa ${letraDesejada.toUpperCase()} não encontrada.`);
+
+    setTimeout(() => sincronizarEstadoComControleRemoto(true), 80);
+    return true;
 }
 
 function acionarBotao(acao) {
+    const allBtns = Array.from(document.querySelectorAll('button, a, [role="button"]'));
     if (acao === 'next') { 
-        const b = document.querySelector('button[title="Next"]'); 
-        if(b) b.click(); 
+        const b =
+            document.querySelector('button[title="Next"], button[title*="Next" i], button[aria-label*="Next" i]') ||
+            allBtns.find(el => /^(?:Next|Próxima|Seguinte)\b/i.test((el.innerText || el.getAttribute('title') || '').trim()));
+        if (b) b.click(); 
         notificarPacer(true, false, false);
+        agendarImportacaoRapida();
     }
     else if (acao === 'previous') { 
-        const b = document.querySelector('button[title="Previous"]'); 
-        if(b) b.click(); 
+        const b =
+            document.querySelector('button[title="Previous"], button[title*="Prev" i], button[aria-label*="Prev" i]') ||
+            allBtns.find(el => /^(?:Previous|Prev|Anterior)\b/i.test((el.innerText || el.getAttribute('title') || '').trim()));
+        if (b) b.click(); 
         notificarPacer(false, false, true);
+        agendarImportacaoRapida();
     }
+    setTimeout(() => sincronizarEstadoComControleRemoto(true), 300);
 }
 
-// --- Cliques Manuais na Tela ---
-document.addEventListener('click', (e) => {
-    // Só processa cliques de navegação do Pacer se a página atual for um Q-Bank ativo
-    if (!isPaginaResolucaoQBank()) return;
+function pularParaQuestaoNumero(targetNum) {
+    const num = parseInt(targetNum, 10);
+    if (!num || num < 1) return false;
+    const navItems = Array.from(
+        document.querySelectorAll('[data-question-index], [data-q-index], .q-item, .question-number, button[class*="question-nav"], [class*="item-number"], aside button, nav button, ul li button')
+    );
+    const matchBtn = navItems.find(el => {
+        const t = (el.innerText || el.textContent || '').trim();
+        return t === String(num) || t === `Q${num}`;
+    });
+    if (matchBtn) {
+        matchBtn.click();
+        currentQNumberExt = num;
+        notificarPacer(false, false, false, num);
+        agendarImportacaoRapida();
+        setTimeout(() => sincronizarEstadoComControleRemoto(true), 300);
+        return true;
+    }
+    return false;
+}
 
-    // Ignora cliques que ocorreram dentro da interface flutuante da própria extensão
-    if (e.target.closest('#qbankly-card-drawer, #qbankly-card-launcher, #qbankly-tts-bar, #qbankly-tts-launcher, #drawer-feedback')) {
+function alternarFavoritoQuestao() {
+    const allBtns = Array.from(document.querySelectorAll('button, [role="button"]'));
+    const favBtn = allBtns.find(b => {
+        const combined = `${b.getAttribute('title') || ''} ${b.getAttribute('aria-label') || ''} ${b.innerText || ''}`.toLowerCase();
+        return combined.includes('flag') || combined.includes('mark') || combined.includes('favorite') || combined.includes('bookmark') || combined.includes('favorit');
+    });
+    if (favBtn) {
+        favBtn.click();
+        mostrarToastFlutuante('⭐ Marcação / Favorito da questão alternado!', 'sucesso');
+        setTimeout(() => sincronizarEstadoComControleRemoto(true), 200);
+        return true;
+    }
+    return false;
+}
+
+// =========================================================================
+// MODAL DE PAREAMENTO QR CODE NA TELA DO Q-BANK & SINCRONIZAÇÃO EM TEMPO REAL
+// =========================================================================
+let activeRemoteRoomId = null;
+let lastRemoteBroadcastHash = '';
+
+function abrirModalQrCodeRemoto() {
+    let modal = document.getElementById('qbankly-remote-qr-modal');
+    if (modal) {
+        modal.style.display = 'flex';
+        atualizarDadosModalQrCode(false);
         return;
     }
 
-    // 1. Notifica o Pacer quando botões de resolução/navegação são clicados manualmente na tela
+    modal = document.createElement('div');
+    modal.id = 'qbankly-remote-qr-modal';
+    modal.style.cssText = `
+        position: fixed !important;
+        inset: 0 !important;
+        background: rgba(15, 23, 42, 0.82) !important;
+        backdrop-filter: blur(6px) !important;
+        z-index: 2147483647 !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        padding: 16px !important;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+    `;
+
+    modal.innerHTML = `
+        <div style="background: #0f172a; border: 1px solid #334155; border-radius: 20px; width: 100%; max-width: 410px; padding: 22px; color: #f8fafc; box-shadow: 0 25px 60px rgba(0,0,0,0.65); text-align: center; position: relative;">
+            <button id="qbankly-qr-modal-close" style="position: absolute; top: 14px; right: 16px; background: rgba(255,255,255,0.08); border: none; color: #94a3b8; width: 30px; height: 30px; border-radius: 50%; cursor: pointer; font-size: 16px;">✕</button>
+            
+            <div style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px; background: rgba(16,185,129,0.15); border: 1px solid rgba(16,185,129,0.35); color: #6ee7b7; font-size: 11px; font-weight: 800; margin-bottom: 10px;">
+                <span>📱 CONTROLE REMOTO Q-BANK 100%</span>
+            </div>
+
+            <h3 style="margin: 0 0 6px 0; font-size: 18px; font-weight: 900; color: #fff;">Escaneie com a Câmera do Celular</h3>
+            <p style="margin: 0 0 16px 0; font-size: 12px; color: #94a3b8; line-height: 1.4;">
+                Leia a questão na tela do celular, marque alternativas, envie respostas, avance/volte e ouça o <b>TTS em Inglês ou Traduzido para Português</b> à distância!
+            </p>
+
+            <div style="background: #ffffff; padding: 14px; border-radius: 16px; display: inline-block; margin-bottom: 14px; box-shadow: 0 8px 25px rgba(0,0,0,0.4);">
+                <img id="qbankly-qr-image" src="" alt="QR Code Controle Remoto" style="width: 210px; height: 210px; display: block;" />
+            </div>
+
+            <div style="background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 10px 14px; margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between;">
+                <div style="text-align: left;">
+                    <div style="font-size: 10px; color: #94a3b8; font-weight: 700; text-transform: uppercase;">Código da Sala</div>
+                    <div id="qbankly-qr-room-code" style="font-size: 20px; font-weight: 900; font-family: monospace; color: #38bdf8; letter-spacing: 2px;">------</div>
+                </div>
+                <div style="display: flex; gap: 6px;">
+                    <button id="qbankly-qr-copy-link" style="padding: 8px 12px; border-radius: 8px; border: 1px solid #3b82f6; background: #2563eb; color: #fff; font-size: 11px; font-weight: 800; cursor: pointer;">📋 Copiar Link</button>
+                    <button id="qbankly-qr-new-code" title="Gerar novo código" style="padding: 8px 10px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #cbd5e1; font-size: 11px; font-weight: 700; cursor: pointer;">🔄</button>
+                </div>
+            </div>
+
+            <div id="qbankly-qr-connection-banner" style="padding: 8px 12px; border-radius: 10px; background: rgba(59,130,246,0.12); border: 1px solid rgba(59,130,246,0.3); color: #93c5fd; font-size: 11.5px; font-weight: 700;">
+                📡 Sincronizando questão atual com a sala remota...
+            </div>
+        </div>
+    `;
+
+    document.body.appendChild(modal);
+
+    document.getElementById('qbankly-qr-modal-close').addEventListener('click', () => {
+        modal.style.display = 'none';
+    });
+    modal.addEventListener('click', (e) => {
+        if (e.target === modal) modal.style.display = 'none';
+    });
+
+    document.getElementById('qbankly-qr-new-code').addEventListener('click', () => {
+        atualizarDadosModalQrCode(true);
+    });
+
+    document.getElementById('qbankly-qr-copy-link').addEventListener('click', () => {
+        const link = modal.getAttribute('data-remote-url') || '';
+        if (link) {
+            navigator.clipboard.writeText(link);
+            mostrarToastFlutuante('📋 Link do Controle Remoto copiado! Envie para o seu celular.', 'sucesso');
+        }
+    });
+
+    atualizarDadosModalQrCode(false);
+}
+
+function atualizarDadosModalQrCode(regenerate = false) {
+    if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.sendMessage) return;
+    chrome.runtime.sendMessage({ type: 'GET_OR_CREATE_REMOTE_ROOM', regenerate }, (resp) => {
+        if (!resp || !resp.success) return;
+        activeRemoteRoomId = resp.roomId;
+        const remoteUrl = resp.remoteUrl;
+        const modal = document.getElementById('qbankly-remote-qr-modal');
+        if (modal) {
+            modal.setAttribute('data-remote-url', remoteUrl);
+            const codeEl = document.getElementById('qbankly-qr-room-code');
+            if (codeEl) codeEl.textContent = resp.roomId;
+            const imgEl = document.getElementById('qbankly-qr-image');
+            if (imgEl) {
+                imgEl.src = `https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=6&data=${encodeURIComponent(remoteUrl)}`;
+            }
+        }
+        sincronizarEstadoComControleRemoto(true);
+    });
+}
+
+function processarTranscricaoVoz(transcricaoRaw) {
+    const transcricao = (transcricaoRaw || '').trim().toLowerCase();
+    if (!transcricao) return;
+
+    if (transcricao.includes('português') || transcricao.includes('traduzir') || transcricao.includes('tradução')) {
+        if (transcricao.includes('explica')) lerSecaoBilingue('explanation', 'pt');
+        else if (transcricao.includes('objetivo') || transcricao.includes('bottom')) lerSecaoBilingue('objective', 'pt');
+        else if (transcricao.includes('alternativa') || transcricao.includes('opç')) lerSecaoBilingue('choices', 'pt');
+        else if (transcricao.includes('enunciado')) lerSecaoBilingue('stem', 'pt');
+        else lerSecaoBilingue('all', 'pt');
+        return;
+    }
+
+    if (comandoDetectado(transcricao, configAtual.cmdLer)) lerQuestaoCompleta();
+    else if (comandoDetectado(transcricao, configAtual.cmdRepEnunciado)) lerEnunciado();
+    else if (comandoDetectado(transcricao, configAtual.cmdRepAlt)) lerAlternativas();
+    else if (comandoDetectado(transcricao, configAtual.cmdExplicacao)) lerSecaoBilingue('explanation', ttsIdiomaAtual);
+    else if (comandoDetectado(transcricao, configAtual.cmdObjetivo)) lerSecaoBilingue('objective', ttsIdiomaAtual);
+    else if (comandoDetectado(transcricao, configAtual.cmdProx)) acionarBotao('next');
+    else if (comandoDetectado(transcricao, configAtual.cmdAnt)) acionarBotao('previous');
+    else if (comandoDetectado(transcricao, configAtual.cmdSubmit)) processarSubmit();
+    else if (comandoDetectado(transcricao, configAtual.cmdParar)) pararLeitura();
+    else {
+        const prefixes = configAtual.cmdSel.split(',').map(c => c.trim().toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).filter(c => c);
+        if (prefixes.length > 0) {
+            const regexAlternativa = new RegExp(`(?:${prefixes.join('|')}|letra)\\s+([a-h])\\b`, 'i');
+            const matchAlternativa = transcricao.match(regexAlternativa);
+            if (matchAlternativa) selecionarAlternativa(matchAlternativa[1]);
+        }
+    }
+}
+
+function executarComandoRemotoMobile(cmdObj) {
+    if (!cmdObj || !cmdObj.command) return;
+    const cmd = cmdObj.command;
+    const payload = cmdObj.payload || {};
+
+    switch (cmd) {
+        case 'SELECT_CHOICE':
+            if (payload.letter) {
+                selecionarAlternativa(payload.letter, true);
+                if (payload.submitImmediate) {
+                    setTimeout(() => processarSubmit(), 180);
+                }
+            }
+            break;
+        case 'STRIKE_CHOICE':
+            if (payload.letter) {
+                riscarAlternativa(payload.letter);
+            }
+            break;
+        case 'SUBMIT':
+            processarSubmit();
+            break;
+        case 'NEXT':
+            acionarBotao('next');
+            break;
+        case 'PREV':
+            acionarBotao('previous');
+            break;
+        case 'JUMP_TO_QUESTION':
+            if (payload.questionNumber) {
+                pularParaQuestaoNumero(payload.questionNumber);
+            }
+            break;
+        case 'TOGGLE_FAVORITE':
+            alternarFavoritoQuestao();
+            break;
+        case 'TTS_PLAY': {
+            const lang = payload.lang === 'pt' ? 'pt' : 'en';
+            const sec = payload.section || 'all';
+            const rate = payload.rate ? parseFloat(payload.rate) : null;
+            definirIdiomaTts(lang);
+            lerSecaoBilingue(sec, lang, rate);
+            break;
+        }
+        case 'TTS_PAUSE':
+            alternarPlayPause();
+            break;
+        case 'TTS_STOP':
+            pararLeitura();
+            break;
+        case 'TTS_NEXT_PHRASE':
+            navegarFrase(1);
+            break;
+        case 'TTS_PREV_PHRASE':
+            navegarFrase(-1);
+            break;
+        case 'ADD_TO_QUEUE':
+            adicionarQuestaoAtualNaFila(false);
+            break;
+        case 'CREATE_FLASHCARD':
+            executarGeracaoFlashcard();
+            break;
+        case 'CREATE_NOTE':
+            executarCriacaoNota();
+            break;
+        case 'REVEAL_HIDDEN':
+            revelarCamposOcultos();
+            setTimeout(() => sincronizarEstadoComControleRemoto(true), 300);
+            break;
+        case 'PACER_TOGGLE':
+            if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+                chrome.storage.local.get(['pacer_state'], (res) => {
+                    const st = res.pacer_state || { isActive: true, isPaused: false, totalQ: 40, targetTimeSeconds: 90, currentQ: currentQNumberExt, currentQuestionTime: 0, completedQuestionsTime: [] };
+                    if (!st.isActive) {
+                        st.isActive = true;
+                        st.isPaused = false;
+                    } else {
+                        st.isPaused = !st.isPaused;
+                    }
+                    chrome.storage.local.set({ pacer_state: st });
+                });
+            }
+            break;
+        case 'PACER_RESET_ACCUMULATED':
+            if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+                chrome.storage.local.get(['pacer_state'], (res) => {
+                    const st = res.pacer_state;
+                    if (st && st.isActive) {
+                        st.completedQuestionsTime = (st.completedQuestionsTime || []).map(() => st.targetTimeSeconds || 90);
+                        st.currentQuestionTime = 0;
+                        chrome.storage.local.set({ pacer_state: st });
+                    }
+                });
+            }
+            break;
+        case 'VOICE_COMMAND':
+            if (payload.transcript) {
+                processarTranscricaoVoz(payload.transcript);
+            }
+            break;
+        case 'REQUEST_SYNC':
+            sincronizarEstadoComControleRemoto(true);
+            break;
+        default:
+            break;
+    }
+}
+
+const processedRemoteCommandIds = new Set();
+
+function sincronizarEstadoComControleRemoto(force = false) {
+    if (!isPaginaResolucaoQBank() && !isPaginaRelatorioQbankly()) return;
+    if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.sendMessage) return;
+
+    const qMeta = detectarDadosQuestaoQBank();
+    const cardData = extrairDadosCompletosQuestao();
+    const struckChoices = obterStruckChoicesAtual();
+    const host = (window.location.hostname || '').toLowerCase();
+    const siteName = host.includes('qbankly')
+        ? 'Qbankly'
+        : host.includes('uworld')
+        ? 'UWorld'
+        : host.includes('amboss')
+        ? 'AMBOSS'
+        : 'Q-Bank';
+
+    const stemPlain = (cardData.questionStem || '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const expPlain = (cardData.explanation || '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const objPlain = (cardData.educationalObjective || '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const normalizedChoices = (cardData.alternatives || []).map((alt, idx) => {
+        const letter = (alt.letter || String.fromCharCode(65 + idx)).toUpperCase();
+        const plainChoiceText = (alt.text || '')
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/&nbsp;/gi, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        return {
+            letter,
+            text: plainChoiceText || alt.text || '',
+            percentage:
+                alt.percentage ||
+                (alt.correctPercentage !== undefined && alt.correctPercentage !== null
+                    ? `${alt.correctPercentage}%`
+                    : undefined),
+            isSelected: Boolean(alt.isSelected || (cardData.selectedChoice && cardData.selectedChoice === letter)),
+            isCorrect: Boolean(alt.isCorrect || (cardData.correctChoice && cardData.correctChoice === letter)),
+            isStruck: struckChoices.includes(letter)
+        };
+    });
+
+    const isAnsweredNow = Boolean(cardData.isAnswered || qMeta.phase === 'review');
+    const currentQid = String(cardData.qid || qMeta.qId || `Q-${currentQNumberExt}`);
+
+    const remoteQuestionPayload = {
+        updatedAt: Date.now(),
+        siteName,
+        url: window.location.href,
+        sourceUrl: window.location.href,
+        qid: currentQid,
+        externalId: currentQid,
+        questionId: cardData.questionId || currentQid,
+        title: cardData.title || `Questão #${qMeta.questionIndex || currentQNumberExt || 1}`,
+        questionNumber: qMeta.questionIndex || currentQNumberExt || 1,
+        totalQuestions: qMeta.totalQuestions || (cardData.blockSummary && cardData.blockSummary.totalQuestions) || 40,
+        phase: isAnsweredNow ? 'review' : 'answering',
+        subject: cardData.subject || 'General',
+        system: cardData.system || 'General',
+        stemText: stemPlain,
+        stemHtml: cardData.questionStem || '',
+        questionStem: cardData.questionStem || '',
+        stemMarkdown: cardData.stemMarkdown || '',
+        choices: normalizedChoices,
+        alternatives: normalizedChoices,
+        explanationText: expPlain,
+        explanationHtml: cardData.explanation || '',
+        explanation: cardData.explanation || '',
+        explanationMarkdown: cardData.explanationMarkdown || '',
+        educationalObjective: objPlain || cardData.educationalObjective || '',
+        questionImages: cardData.questionImages || [],
+        explanationImages: [],
+        isAnswered: isAnsweredNow,
+        isCorrect: cardData.isCorrect !== undefined ? cardData.isCorrect : null,
+        selectedChoice: cardData.selectedChoice || '',
+        correctChoice: cardData.correctChoice || '',
+        struckChoices: struckChoices,
+        resolutionTimeSeconds: cardData.resolutionTimeSeconds || 0,
+        globalCorrectPercent: cardData.globalCorrectPercent,
+        notes: cardData.notes || [],
+        tts: {
+            isPlaying: filaDeLeitura.length > 0 && !isPaused,
+            isPaused: isPaused,
+            isTranslating: false,
+            lang: ttsIdiomaAtual === 'pt' ? 'pt' : 'en',
+            rate: parseFloat(configAtual.velocidadeVoz) || 1.1,
+            currentPhraseIdx: indiceLeitura,
+            totalPhrases: filaDeLeitura.length,
+            currentPhraseText: (filaDeLeitura[indiceLeitura] && filaDeLeitura[indiceLeitura].text) || ''
+        }
+    };
+
+    const ttsState = {
+        isPlaying: filaDeLeitura.length > 0 && !isPaused,
+        isPaused: isPaused,
+        lang: ttsIdiomaAtual,
+        section: ttsSecaoAtual,
+        rate: parseFloat(configAtual.velocidadeVoz) || 1.1
+    };
+
+    chrome.runtime.sendMessage(
+        {
+            type: 'REMOTE_PUSH_STATE',
+            roomId: activeRemoteRoomId,
+            questionData: remoteQuestionPayload,
+            ttsState: ttsState
+        },
+        (resp) => {
+            if (chrome.runtime.lastError || !resp) return;
+            if (resp.roomId) activeRemoteRoomId = resp.roomId;
+
+            // Atualiza indicador visual de conexão mobile
+            const pill = document.getElementById('drawer-remote-status-pill');
+            if (pill) {
+                if (resp.mobileConnected) {
+                    pill.textContent = `🟢 Celular (${resp.roomId})`;
+                    pill.style.background = 'rgba(16,185,129,0.22)';
+                    pill.style.color = '#6ee7b7';
+                } else {
+                    pill.textContent = `Sala: ${resp.roomId}`;
+                    pill.style.background = 'rgba(59,130,246,0.2)';
+                    pill.style.color = '#93c5fd';
+                }
+            }
+
+            const banner = document.getElementById('qbankly-qr-connection-banner');
+            if (banner) {
+                if (resp.mobileConnected) {
+                    banner.style.background = 'rgba(16,185,129,0.18)';
+                    banner.style.borderColor = '#10b981';
+                    banner.style.color = '#6ee7b7';
+                    banner.textContent = '🟢 Celular Conectado! Controle 100% ativo em tempo real.';
+                } else {
+                    banner.style.background = 'rgba(59,130,246,0.12)';
+                    banner.style.borderColor = 'rgba(59,130,246,0.3)';
+                    banner.style.color = '#93c5fd';
+                    banner.textContent = `📡 Aguardando leitura do QR Code (Sala ${resp.roomId})...`;
+                }
+            }
+
+            // Executa quaisquer comandos enviados pelo celular
+            if (Array.isArray(resp.commands) && resp.commands.length > 0) {
+                resp.commands.forEach((cmdObj) => {
+                    if (cmdObj && cmdObj.id && !processedRemoteCommandIds.has(cmdObj.id)) {
+                        processedRemoteCommandIds.add(cmdObj.id);
+                        executarComandoRemotoMobile(cmdObj);
+                    }
+                });
+            }
+        }
+    );
+}
+
+// Loop contínuo de sincronização com o Controle Remoto Mobile (a cada 950ms)
+setInterval(() => {
+    if (isPaginaResolucaoQBank() || isPaginaRelatorioQbankly()) {
+        sincronizarEstadoComControleRemoto(false);
+    }
+}, 950);
+
+// --- Cliques Manuais na Tela ---
+document.addEventListener('click', (e) => {
+    if (!isPaginaResolucaoQBank()) return;
+
+    if (e.target.closest('#qbankly-card-drawer, #qbankly-card-launcher, #qbankly-tts-bar, #qbankly-tts-launcher, #drawer-feedback, #qbankly-remote-qr-modal')) {
+        return;
+    }
+
     const btn = e.target.closest("button, a, [role='button'], .submit-btn, input[type='submit'], input[type='button']");
     if (btn) {
         const title = (btn.getAttribute("title") || "").toLowerCase();
@@ -3244,11 +4495,11 @@ document.addEventListener('click', (e) => {
                 if (typeof autoImportarQuestaoSeNavegou === 'function') {
                     autoImportarQuestaoSeNavegou();
                 }
+                sincronizarEstadoComControleRemoto(true);
             }, 600);
         }
     }
 
-    // Navegação via clique direto na lista / grid de questões (ex: botão Q1, Q2, etc.)
     const qNumberItem = e.target.closest('[data-question-index], [data-q-index], .question-number, .q-item, button[class*="question-nav"], [class*="item-number"]');
     if (qNumberItem && isPaginaResolucaoQBank()) {
         const numText = (qNumberItem.innerText || qNumberItem.textContent || '').replace(/\D/g, '');
@@ -3256,7 +4507,6 @@ document.addEventListener('click', (e) => {
         notificarPacer(false, false, false, targetQ);
     }
 
-    // Detecção universal de navegação não-sequencial por barra lateral / lista de questões
     setTimeout(() => {
         if (typeof autoImportarQuestaoSeNavegou === 'function') {
             autoImportarQuestaoSeNavegou();
@@ -3264,9 +4514,9 @@ document.addEventListener('click', (e) => {
         if (typeof atualizarStatusCardQuestaoAtual === 'function') {
             atualizarStatusCardQuestaoAtual();
         }
+        sincronizarEstadoComControleRemoto(true);
     }, 700);
 
-    // 2. Auto-Read
     if (configAtual.autoRead) {
         const btnNav = e.target.closest('button[title*="Next" i], button[title*="Previous" i], button[aria-label*="Next" i], button[aria-label*="Previous" i]');
         if (btnNav) { pararLeitura(); setTimeout(() => lerQuestaoCompleta(), 1500); }
@@ -3298,8 +4548,8 @@ document.addEventListener('keydown', (e) => {
     else if (verificarAtalho(e, configAtual.kbLer)) { lerQuestaoCompleta(); e.preventDefault(); }
     else if (verificarAtalho(e, configAtual.kbRepEnunciado)) { lerEnunciado(); e.preventDefault(); }
     else if (verificarAtalho(e, configAtual.kbRepAlt)) { lerAlternativas(); e.preventDefault(); }
-    else if (verificarAtalho(e, configAtual.kbExp)) { iniciarFila(extrairExplicacaoParaFila()); e.preventDefault(); }
-    else if (verificarAtalho(e, configAtual.kbObj)) { iniciarFila(extrairObjetivoParaFila()); e.preventDefault(); }
+    else if (verificarAtalho(e, configAtual.kbExp)) { lerSecaoBilingue('explanation', ttsIdiomaAtual); e.preventDefault(); }
+    else if (verificarAtalho(e, configAtual.kbObj)) { lerSecaoBilingue('objective', ttsIdiomaAtual); e.preventDefault(); }
     else if (verificarAtalho(e, configAtual.kbProx)) { acionarBotao('next'); e.preventDefault(); }
     else if (verificarAtalho(e, configAtual.kbAnt)) { acionarBotao('previous'); e.preventDefault(); }
     else if (verificarAtalho(e, configAtual.kbSubmit)) { processarSubmit(); e.preventDefault(); }
@@ -3328,43 +4578,72 @@ function iniciarReconhecimento() {
 
     globalRecognition.onresult = function(event) {
         const transcricao = event.results[event.results.length - 1][0].transcript.trim().toLowerCase();
-        
-        if (comandoDetectado(transcricao, configAtual.cmdLer)) lerQuestaoCompleta();
-        else if (comandoDetectado(transcricao, configAtual.cmdRepEnunciado)) lerEnunciado();
-        else if (comandoDetectado(transcricao, configAtual.cmdRepAlt)) lerAlternativas();
-        else if (comandoDetectado(transcricao, configAtual.cmdExplicacao)) iniciarFila(extrairExplicacaoParaFila());
-        else if (comandoDetectado(transcricao, configAtual.cmdObjetivo)) iniciarFila(extrairObjetivoParaFila());
-        else if (comandoDetectado(transcricao, configAtual.cmdProx)) acionarBotao('next');
-        else if (comandoDetectado(transcricao, configAtual.cmdAnt)) acionarBotao('previous');
-        else if (comandoDetectado(transcricao, configAtual.cmdSubmit)) processarSubmit();
-        else if (comandoDetectado(transcricao, configAtual.cmdParar)) pararLeitura();
-        else {
-            const prefixes = configAtual.cmdSel.split(',').map(c => c.trim().toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).filter(c => c);
-            if(prefixes.length > 0) {
-                const regexAlternativa = new RegExp(`(${prefixes.join('|')})\\s+([a-h])`);
-                const matchAlternativa = transcricao.match(regexAlternativa);
-                if (matchAlternativa) selecionarAlternativa(matchAlternativa[2]);
-            }
-        }
+        processarTranscricaoVoz(transcricao);
     };
     globalRecognition.onend = () => { if (isMicActive) globalRecognition.start(); };
     globalRecognition.start();
 }
 
-// --- Mensagens do Popup da Extensão e do Background Worker ---
+// --- Mensagens do Popup / SidePanel da Extensão e do Background Worker ---
 chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
-    if (request.comando === 'ler') lerQuestaoCompleta();
-    if (request.comando === 'rep_enunciado') lerEnunciado();
-    if (request.comando === 'rep_alt') lerAlternativas();
-    if (request.comando === 'explicacao') iniciarFila(extrairExplicacaoParaFila());
-    if (request.comando === 'objetivo') iniciarFila(extrairObjetivoParaFila());
+    if (request.comando === 'ler') lerSecaoBilingue('all', 'en');
+    if (request.comando === 'rep_enunciado') lerSecaoBilingue('stem', 'en');
+    if (request.comando === 'rep_alt') lerSecaoBilingue('choices', 'en');
+    if (request.comando === 'explicacao') lerSecaoBilingue('explanation', 'en');
+    if (request.comando === 'objetivo') lerSecaoBilingue('objective', 'en');
+
+    // Comandos de TTS Traduzido em Português (PT-BR)
+    if (request.comando === 'ler_pt') { definirIdiomaTts('pt'); lerSecaoBilingue('all', 'pt'); }
+    if (request.comando === 'rep_enunciado_pt') { definirIdiomaTts('pt'); lerSecaoBilingue('stem', 'pt'); }
+    if (request.comando === 'rep_alt_pt') { definirIdiomaTts('pt'); lerSecaoBilingue('choices', 'pt'); }
+    if (request.comando === 'explicacao_pt') { definirIdiomaTts('pt'); lerSecaoBilingue('explanation', 'pt'); }
+    if (request.comando === 'objetivo_pt') { definirIdiomaTts('pt'); lerSecaoBilingue('objective', 'pt'); }
+
     if (request.comando === 'parar') pararLeitura();
     if (request.comando === 'proxima') acionarBotao('next');
     if (request.comando === 'anterior') acionarBotao('previous');
     if (request.comando === 'submit') processarSubmit();
+    if (request.comando === 'abrir_qr_remoto') abrirModalQrCodeRemoto();
     
     if (request.comando === 'ativar_mic') { playBeep(true); iniciarReconhecimento(); }
     if (request.comando === 'desativar_mic') { isMicActive = false; if(globalRecognition) globalRecognition.stop(); playBeep(false); }
+
+    if (request.type === 'EXECUTE_REMOTE_COMMAND' && request.commandObj) {
+        executarComandoRemotoMobile(request.commandObj);
+        sendResponse({ success: true });
+        return true;
+    }
+
+    // Contexto da aba ativa para o Popup / Side Panel (Aba "Captura & Fila")
+    if (request.type === 'GET_ACTIVE_PAGE_CONTEXT') {
+        const isHistory = isPaginaRelatorioQbankly();
+        const isTest = isPaginaResolucaoQBank();
+        const testId = extrairTestIdDaUrlAtual();
+        const currentQ = isTest ? extrairDadosCompletosQuestao() : null;
+        sendResponse({
+            success: true,
+            url: window.location.href,
+            hostname: window.location.hostname,
+            pathname: window.location.pathname,
+            isHistoryPage: isHistory,
+            isTestPage: isTest,
+            testId: testId,
+            currentQuestion: currentQ
+        });
+        return true;
+    }
+
+    if (request.type === 'ADD_CURRENT_QUESTION_TO_QUEUE') {
+        adicionarQuestaoAtualNaFila(false);
+        sendResponse({ success: true });
+        return true;
+    }
+
+    if (request.type === 'COPY_CURRENT_QUESTION_MD') {
+        copiarMarkdownQuestaoAtual();
+        sendResponse({ success: true });
+        return true;
+    }
 
     // Ponte para entrega direta na aba de Flashcards
     if (request.type === 'USMLE_GENERATE_FLASHCARD') {
@@ -3381,13 +4660,9 @@ chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
     }
 });
 
-// Auto-registro da URL da aplicação quando o usuário estiver navegando nela
+// Auto-registro da URL da aplicação ESTRITAMENTE quando o usuário estiver navegando no Web App (nunca em qbankly.app, uworld.com ou amboss.com)
 try {
-    const isAppPage = window.location.pathname.includes('/flashcards') || 
-                      document.title.includes('USMLE') || 
-                      document.title.includes('CardBlocks') ||
-                      document.title.includes('Study Tools');
-    if (isAppPage && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+    if (isPaginaApplet() && !isDominioQBankExterno() && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
         chrome.storage.local.set({
             last_connected_app_url: window.location.origin + '/flashcards?tab=browse&action=create_card'
         });

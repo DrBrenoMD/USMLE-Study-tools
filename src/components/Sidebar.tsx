@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Home, BarChart2, Activity, Calculator, LineChart, Layers, X, BookOpen, Chrome, Cloud, RefreshCw, CheckCircle2, FileText, Search, Flame, Compass, Archive } from 'lucide-react';
+import { Home, BarChart2, Activity, Calculator, LineChart, Layers, X, BookOpen, Chrome, Cloud, RefreshCw, CheckCircle2, FileText, Search, Flame, Compass, Archive, Smartphone } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 
 interface SidebarProps {
@@ -28,6 +28,7 @@ export function Sidebar({ isOpen, onClose, onOpenBackup }: SidebarProps) {
 
   const navItems = [
     { name: 'Início', path: '/', icon: Home },
+    { name: 'Controle Mobile (QR)', path: '/remote', icon: Smartphone },
     { name: 'Mesa de Estudos', path: '/desk', icon: Compass },
     { name: 'Navegador Geral', path: '/browse', icon: Search },
     { name: 'Heatmap de Estudos', path: '/tracker?tab=heatmap', icon: Flame },

@@ -15,8 +15,9 @@ import QuestionsHub from "./pages/QuestionsHub";
 import StudyNotebooksHub from "./pages/StudyNotebooksHub";
 import ExtensionDownload from "./pages/ExtensionDownload";
 import StudyDesk from "./pages/StudyDesk";
+import RemoteControl from "./pages/RemoteControl";
 import { TopBarTimer } from "./components/TopBarTimer";
-import { ChevronLeft, Palette, Menu, Archive } from "lucide-react";
+import { ChevronLeft, Palette, Menu, Archive, Smartphone } from "lucide-react";
 import { Sidebar } from "./components/Sidebar";
 import { ThemeSelector, themes } from "./components/ThemeSelector";
 import { AuthProvider } from "./contexts/AuthContext";
@@ -119,6 +120,13 @@ function AppContent() {
         
         <div className="flex items-center gap-2 sm:gap-3">
           <TopBarTimer />
+          <Link
+            to="/remote"
+            className="p-2 rounded-full text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"
+            title="Controle Remoto Mobile (QR Code) & TTS Bilíngue"
+          >
+            <Smartphone className="w-4 h-4" />
+          </Link>
           <button 
             onClick={() => {
               setBackupDefaultTab('backup');
@@ -166,6 +174,8 @@ function AppContent() {
           <Route path="/cadernos" element={<StudyNotebooksHub />} />
           <Route path="/notes/*" element={<StudyNotebooksHub />} />
           <Route path="/notes" element={<StudyNotebooksHub />} />
+          <Route path="/remote" element={<RemoteControl />} />
+          <Route path="/controle" element={<RemoteControl />} />
           <Route path="/extensao" element={<ExtensionDownload />} />
         </Routes>
       </div>
