@@ -151,7 +151,12 @@ function AppContent() {
       {/* Main Content */}
       <div className="flex-1 flex flex-col">
         <Routes>
-          <Route path="/" element={<Home />} />
+          <Route
+            path="/"
+            element={
+              new URLSearchParams(location.search).get("room") ? <RemoteControl /> : <Home />
+            }
+          />
           <Route path="/desk" element={<StudyDesk />} />
           <Route path="/mesa" element={<StudyDesk />} />
           <Route path="/mesa-de-estudos" element={<StudyDesk />} />

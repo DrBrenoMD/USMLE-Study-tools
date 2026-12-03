@@ -2,8 +2,7 @@
 // Background Service Worker - Assistente Q-Bank, Pacer & Qbankly Automator v3.1
 // =========================================================================
 
-const DEFAULT_PUBLIC_APP_ORIGIN =
-  'https://ais-pre-uyia7fsfo4ccgjhz6kzehy-425901999385.us-east1.run.app';
+const DEFAULT_PUBLIC_APP_ORIGIN = 'https://usmle-study-tools.vercel.app';
 const DEFAULT_DEV_APP_ORIGIN =
   'https://ais-dev-uyia7fsfo4ccgjhz6kzehy-425901999385.us-east1.run.app';
 
@@ -17,6 +16,12 @@ function isQBankDomain(urlOrOrigin) {
   );
 }
 
+function isAiStudioVirtualDomain(urlOrOrigin) {
+  if (!urlOrOrigin || typeof urlOrOrigin !== 'string') return false;
+  const lower = urlOrOrigin.toLowerCase();
+  return lower.includes('.run.app') || lower.includes('aistudio.google.com');
+}
+
 function getCleanAppOrigin(candidateUrl, allowLocalhost = true) {
   if (!candidateUrl || typeof candidateUrl !== 'string') return DEFAULT_PUBLIC_APP_ORIGIN;
   try {
@@ -24,8 +29,14 @@ function getCleanAppOrigin(candidateUrl, allowLocalhost = true) {
     if (isQBankDomain(u.origin) || isQBankDomain(u.hostname)) {
       return DEFAULT_PUBLIC_APP_ORIGIN;
     }
-    if (!allowLocalhost && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) {
-      return DEFAULT_PUBLIC_APP_ORIGIN;
+    if (!allowLocalhost) {
+      if (
+        u.hostname === 'localhost' ||
+        u.hostname === '127.0.0.1' ||
+        isAiStudioVirtualDomain(u.origin)
+      ) {
+        return DEFAULT_PUBLIC_APP_ORIGIN;
+      }
     }
     return u.origin;
   } catch (e) {
@@ -33,13 +44,17 @@ function getCleanAppOrigin(candidateUrl, allowLocalhost = true) {
   }
 }
 
-// Limpa imediatamente qualquer URL do Qbankly que tenha sido salva por engano como URL do App
+// Limpa imediatamente qualquer URL do Qbankly ou container virtual do AI Studio que tenha sido salva como URL do QR Code
 chrome.storage.local.get(['last_connected_app_url', 'qbankly_remote_app_origin'], (store) => {
   const fix = {};
   if (store.last_connected_app_url && isQBankDomain(store.last_connected_app_url)) {
     fix.last_connected_app_url = DEFAULT_PUBLIC_APP_ORIGIN;
   }
-  if (store.qbankly_remote_app_origin && isQBankDomain(store.qbankly_remote_app_origin)) {
+  if (
+    store.qbankly_remote_app_origin &&
+    (isQBankDomain(store.qbankly_remote_app_origin) ||
+      isAiStudioVirtualDomain(store.qbankly_remote_app_origin))
+  ) {
     fix.qbankly_remote_app_origin = DEFAULT_PUBLIC_APP_ORIGIN;
   }
   if (Object.keys(fix).length > 0) {
@@ -1981,11 +1996,14 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
           chrome.storage.local.set({ qbankly_remote_room_id: roomId });
         }
 
-        // O QR Code escaneado pelo celular SEMPRE deve apontar para o domínio do Web App (nunca para qbankly.app nem localhost)
+        // O QR Code escaneado pelo celular SEMPRE aponta para o domínio público na Vercel (https://usmle-study-tools.vercel.app)
+        // a menos que o usuário tenha configurado manualmente outro domínio de produção válido.
         const appOrigin = getCleanAppOrigin(
-          store.qbankly_remote_app_origin || store.last_connected_app_url,
+          store.qbankly_remote_app_origin,
           false
         );
+
+        ensureDesktopMqttRelay(roomId);
 
         sendResponse({
           success: true,
@@ -2003,8 +2021,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     const update = {};
     if (request.roomId) {
       update.qbankly_remote_room_id = String(request.roomId).trim().toUpperCase();
+      ensureDesktopMqttRelay(update.qbankly_remote_room_id);
     }
-    if (request.appOrigin && !isQBankDomain(request.appOrigin)) {
+    if (
+      request.appOrigin &&
+      !isQBankDomain(request.appOrigin) &&
+      !isAiStudioVirtualDomain(request.appOrigin)
+    ) {
       update.qbankly_remote_app_origin = String(request.appOrigin).trim().replace(/\/+$/, '');
     }
     chrome.storage.local.set(update, () => {
@@ -2013,7 +2036,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 
-  // C. Enviar Estado da Questão Atual para a Sala Remota e Retornar Comandos Pendentes do Celular
+  // C. Enviar Estado da Questão Atual para a Sala Remota (via Cloud WebSocket MQTT + Fallback Local)
   if (request.type === 'REMOTE_PUSH_STATE') {
     (async () => {
       try {
@@ -2029,51 +2052,74 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
           )
         );
 
-        const roomId = request.roomId || store.qbankly_remote_room_id || 'QBK777';
-        const origins = new Set([
-          DEFAULT_PUBLIC_APP_ORIGIN,
-          DEFAULT_DEV_APP_ORIGIN
-        ]);
-        if (store.qbankly_remote_app_origin && !isQBankDomain(store.qbankly_remote_app_origin)) {
-          origins.add(getCleanAppOrigin(store.qbankly_remote_app_origin, true));
-        }
-        if (store.last_connected_app_url && !isQBankDomain(store.last_connected_app_url)) {
-          origins.add(getCleanAppOrigin(store.last_connected_app_url, true));
-        }
+        const roomId = String(request.roomId || store.qbankly_remote_room_id || 'QBK777')
+          .trim()
+          .toUpperCase();
 
-        const payload = {
+        // 1. Garante conexão WebSocket em tempo real com os brokers MQTT Cloud (funciona 100% na Vercel sem backend)
+        ensureDesktopMqttRelay(roomId);
+
+        const now = Date.now();
+        const snapshot = {
+          type: 'STATE_UPDATE',
           roomId,
+          state: request.questionData || null,
           questionData: request.questionData || null,
           pacerState: request.pacerState || store.pacer_state || null,
           ttsState: request.ttsState || null,
           translatedData: request.translatedData || null,
-          consumeCommands: true
+          desktopConnected: true,
+          updatedAt: now
         };
 
-        let allCommands = [];
-        let mobileConnected = false;
+        publishDesktopStateToMqtt(roomId, snapshot);
 
-        await Promise.all(
-          Array.from(origins).map(async (origin) => {
-            if (!origin || isQBankDomain(origin)) return;
-            try {
-              const res = await fetch(`${origin}/api/remote/state`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-              });
-              if (res.ok) {
-                const data = await res.json();
-                if (data.mobileConnected) mobileConnected = true;
-                if (Array.isArray(data.commands) && data.commands.length > 0) {
-                  allCommands.push(...data.commands);
+        // Coleta comandos recebidos via MQTT WebSocket
+        const allCommands = [...mqttPendingCommands];
+        mqttPendingCommands = [];
+
+        let mobileConnected = now - mqttMobileLastSeenAt < 35000;
+
+        // 2. Fallback opcional para servidor local / preview se estiver aberto na mesma máquina
+        const localOrigins = new Set();
+        if (store.last_connected_app_url && !isQBankDomain(store.last_connected_app_url)) {
+          const candidate = getCleanAppOrigin(store.last_connected_app_url, true);
+          if (candidate.includes('localhost') || candidate.includes('.run.app')) {
+            localOrigins.add(candidate);
+          }
+        }
+
+        if (localOrigins.size > 0) {
+          await Promise.all(
+            Array.from(localOrigins).map(async (origin) => {
+              try {
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), 1100);
+                const res = await fetch(`${origin}/api/remote/state`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    roomId,
+                    questionData: snapshot.questionData,
+                    pacerState: snapshot.pacerState,
+                    ttsState: snapshot.ttsState,
+                    consumeCommands: true
+                  }),
+                  signal: controller.signal
+                });
+                clearTimeout(timer);
+                if (res.ok) {
+                  const data = await res.json();
+                  if (data.mobileConnected) mobileConnected = true;
+                  if (Array.isArray(data.commands) && data.commands.length > 0) {
+                    allCommands.push(...data.commands);
+                  }
                 }
-              }
-            } catch (e) {}
-          })
-        );
+              } catch (e) {}
+            })
+          );
+        }
 
-        // Deduplica comandos caso venham de dois endpoints (dev + pre)
         const seenCmdIds = new Set();
         const uniqueCommands = allCommands.filter((cmd) => {
           const id = cmd && (cmd.id || `${cmd.command}_${cmd.timestamp}`);
@@ -2084,7 +2130,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
         chrome.storage.local.set({
           qbankly_remote_mobile_connected: mobileConnected,
-          qbankly_remote_last_sync: Date.now()
+          qbankly_remote_last_sync: now
         });
 
         sendResponse({
@@ -2160,4 +2206,342 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 });
+
+// =========================================================================
+// 7. MOTOR CLOUD RELAY SERVERLESS (MQTT-OVER-WSS) PARA VERCEL & MOBILE
+// Permite comunicação instantânea (< 40ms) entre a Extensão no PC (qbankly.app)
+// e o Celular (https://usmle-study-tools.vercel.app/remote?room=...) sem servidor Node!
+// =========================================================================
+
+const MQTT_BROKERS = [
+  'wss://broker.emqx.io:8084/mqtt',
+  'wss://broker.hivemq.com:8884/mqtt'
+];
+
+let activeMqttRoomId = null;
+let mqttConnections = [];
+let mqttPendingCommands = [];
+let seenMqttCmdIds = new Set();
+let mqttMobileLastSeenAt = 0;
+let lastMqttSnapshotByRoom = new Map();
+let lastMqttPublishedHashByRoom = new Map();
+let lastMqttPublishedTimeByRoom = new Map();
+
+function mqttEncodeVarInt(len) {
+  const bytes = [];
+  do {
+    let b = len % 128;
+    len = Math.floor(len / 128);
+    if (len > 0) b |= 128;
+    bytes.push(b);
+  } while (len > 0);
+  return new Uint8Array(bytes);
+}
+
+function mqttEncodeUtf8(str) {
+  const enc = new TextEncoder().encode(str);
+  const out = new Uint8Array(2 + enc.length);
+  out[0] = (enc.length >> 8) & 0xff;
+  out[1] = enc.length & 0xff;
+  out.set(enc, 2);
+  return out;
+}
+
+function mqttConcatBytes(...arrays) {
+  const total = arrays.reduce((acc, a) => acc + a.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const a of arrays) {
+    out.set(a, offset);
+    offset += a.length;
+  }
+  return out;
+}
+
+function buildMqttConnectPacket(clientId) {
+  const vh = new Uint8Array([0x00, 0x04, 0x4d, 0x51, 0x54, 0x54, 0x04, 0x02, 0x00, 0x3c]);
+  const pl = mqttEncodeUtf8(clientId);
+  return mqttConcatBytes(new Uint8Array([0x10]), mqttEncodeVarInt(vh.length + pl.length), vh, pl);
+}
+
+function buildMqttSubscribePacket(packetId, topic) {
+  const vh = new Uint8Array([(packetId >> 8) & 0xff, packetId & 0xff]);
+  const pl = mqttConcatBytes(mqttEncodeUtf8(topic), new Uint8Array([0x00]));
+  return mqttConcatBytes(new Uint8Array([0x82]), mqttEncodeVarInt(vh.length + pl.length), vh, pl);
+}
+
+function buildMqttPublishPacket(topic, payloadStr, retain = false) {
+  const t = mqttEncodeUtf8(topic);
+  const p = new TextEncoder().encode(payloadStr);
+  const header = new Uint8Array([0x30 | (retain ? 0x01 : 0x00)]);
+  return mqttConcatBytes(header, mqttEncodeVarInt(t.length + p.length), t, p);
+}
+
+function parseIncomingMqttStream(buffer, onPublish) {
+  let offset = 0;
+  while (offset < buffer.length) {
+    const type = buffer[offset];
+    let mult = 1;
+    let remLen = 0;
+    let idx = offset + 1;
+    let byte = 0;
+    do {
+      if (idx >= buffer.length) return buffer.slice(offset);
+      byte = buffer[idx++];
+      remLen += (byte & 127) * mult;
+      mult *= 128;
+    } while ((byte & 128) !== 0);
+
+    if (idx + remLen > buffer.length) return buffer.slice(offset);
+    const packetType = (type >> 4) & 0x0f;
+    if (packetType === 3) {
+      const qos = (type >> 1) & 0x03;
+      const tLen = (buffer[idx] << 8) | buffer[idx + 1];
+      const topic = new TextDecoder().decode(buffer.slice(idx + 2, idx + 2 + tLen));
+      let pStart = idx + 2 + tLen;
+      if (qos > 0) pStart += 2;
+      const payloadStr = new TextDecoder().decode(buffer.slice(pStart, idx + remLen));
+      onPublish(topic, payloadStr);
+    }
+    offset = idx + remLen;
+  }
+  return new Uint8Array(0);
+}
+
+function handleIncomingMqttMessage(roomId, topic, payloadStr) {
+  try {
+    const data = JSON.parse(payloadStr);
+    if (!data) return;
+
+    if (topic.endsWith('/presence')) {
+      if (data.role === 'mobile') {
+        mqttMobileLastSeenAt = Date.now();
+        chrome.storage.local.set({ qbankly_remote_mobile_connected: true });
+        // Re-publica o estado atual imediatamente quando o celular entra na sala
+        const cachedSnap = lastMqttSnapshotByRoom.get(roomId);
+        if (cachedSnap) {
+          publishDesktopStateToMqtt(roomId, cachedSnap, true);
+        }
+      }
+      return;
+    }
+
+    if (topic.endsWith('/cmd')) {
+      mqttMobileLastSeenAt = Date.now();
+      chrome.storage.local.set({ qbankly_remote_mobile_connected: true });
+
+      const cmdType = String(
+        (data.command && typeof data.command === 'object' ? data.command.type : data.command) ||
+          data.type ||
+          ''
+      ).trim();
+      if (!cmdType) return;
+
+      const cmdPayload =
+        (data.command && typeof data.command === 'object' ? data.command.payload : null) ||
+        data.payload ||
+        {};
+      const cmdId = String(data.id || `mqtt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+
+      if (seenMqttCmdIds.has(cmdId)) return;
+      seenMqttCmdIds.add(cmdId);
+      if (seenMqttCmdIds.size > 300) {
+        const first = seenMqttCmdIds.values().next().value;
+        seenMqttCmdIds.delete(first);
+      }
+
+      const cmdObj = {
+        id: cmdId,
+        command: cmdType,
+        payload: cmdPayload,
+        timestamp: data.timestamp || Date.now()
+      };
+
+      if (cmdType === 'REQUEST_SYNC') {
+        const cachedSnap = lastMqttSnapshotByRoom.get(roomId);
+        if (cachedSnap) {
+          publishDesktopStateToMqtt(roomId, cachedSnap, true);
+        }
+      }
+
+      mqttPendingCommands.push(cmdObj);
+      if (mqttPendingCommands.length > 40) {
+        mqttPendingCommands.shift();
+      }
+
+      // Despacho instantâneo (0ms) para a aba ativa do Qbankly / UWorld / Amboss
+      chrome.tabs.query({}, (tabs) => {
+        for (const tab of tabs) {
+          if (tab.id && tab.url && isQBankDomain(tab.url)) {
+            try {
+              chrome.tabs.sendMessage(
+                tab.id,
+                {
+                  type: 'EXECUTE_REMOTE_COMMAND',
+                  commandObj: cmdObj
+                },
+                () => {
+                  const _ = chrome.runtime.lastError;
+                }
+              );
+            } catch (e) {}
+          }
+        }
+      });
+    }
+  } catch (e) {}
+}
+
+function connectSingleMqttBroker(brokerUrl, roomId) {
+  let ws = null;
+  let rxBuffer = new Uint8Array(0);
+  let pingTimer = null;
+  let reconnectTimer = null;
+  let isClosedExplicitly = false;
+
+  const cmdTopic = `usmle-qbankly-v3/room/${roomId}/cmd`;
+  const presenceTopic = `usmle-qbankly-v3/room/${roomId}/presence`;
+  const stateTopic = `usmle-qbankly-v3/room/${roomId}/state`;
+
+  const connect = () => {
+    if (isClosedExplicitly || activeMqttRoomId !== roomId) return;
+    try {
+      ws = new WebSocket(brokerUrl, 'mqtt');
+      ws.binaryType = 'arraybuffer';
+
+      ws.onopen = () => {
+        if (isClosedExplicitly) return;
+        const clientId = `qbk_pc_${roomId}_${Math.random().toString(36).slice(2, 8)}`;
+        ws.send(buildMqttConnectPacket(clientId));
+
+        setTimeout(() => {
+          if (!ws || ws.readyState !== WebSocket.OPEN) return;
+          ws.send(buildMqttSubscribePacket(1, cmdTopic));
+          ws.send(buildMqttSubscribePacket(2, presenceTopic));
+
+          const cachedSnap = lastMqttSnapshotByRoom.get(roomId);
+          if (cachedSnap) {
+            try {
+              ws.send(buildMqttPublishPacket(stateTopic, JSON.stringify(cachedSnap), true));
+            } catch (e) {}
+          }
+        }, 120);
+
+        pingTimer = setInterval(() => {
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(new Uint8Array([0xc0, 0x00]));
+            } catch (e) {}
+          }
+        }, 20000);
+      };
+
+      ws.onmessage = (evt) => {
+        if (!evt.data) return;
+        const chunk = new Uint8Array(evt.data);
+        rxBuffer = mqttConcatBytes(rxBuffer, chunk);
+        rxBuffer = parseIncomingMqttStream(rxBuffer, (topic, payloadStr) => {
+          handleIncomingMqttMessage(roomId, topic, payloadStr);
+        });
+      };
+
+      ws.onclose = () => {
+        if (pingTimer) clearInterval(pingTimer);
+        if (!isClosedExplicitly && activeMqttRoomId === roomId) {
+          reconnectTimer = setTimeout(connect, 2500);
+        }
+      };
+
+      ws.onerror = () => {};
+    } catch (e) {
+      if (!isClosedExplicitly && activeMqttRoomId === roomId) {
+        reconnectTimer = setTimeout(connect, 3500);
+      }
+    }
+  };
+
+  connect();
+
+  return {
+    publishState(snapshotStr) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(buildMqttPublishPacket(stateTopic, snapshotStr, true));
+        } catch (e) {}
+      }
+    },
+    close() {
+      isClosedExplicitly = true;
+      if (pingTimer) clearInterval(pingTimer);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      try {
+        if (ws) ws.close();
+      } catch (e) {}
+    }
+  };
+}
+
+function ensureDesktopMqttRelay(roomId) {
+  const cleanRoom = String(roomId || '').trim().toUpperCase();
+  if (!cleanRoom || cleanRoom.length < 3) return;
+  if (activeMqttRoomId === cleanRoom && mqttConnections.length > 0) return;
+
+  for (const conn of mqttConnections) {
+    try {
+      conn.close();
+    } catch (e) {}
+  }
+  mqttConnections = [];
+  activeMqttRoomId = cleanRoom;
+
+  for (const brokerUrl of MQTT_BROKERS) {
+    mqttConnections.push(connectSingleMqttBroker(brokerUrl, cleanRoom));
+  }
+}
+
+function publishDesktopStateToMqtt(roomId, snapshot, force = false) {
+  const cleanRoom = String(roomId || '').trim().toUpperCase();
+  if (!cleanRoom || !snapshot || !snapshot.questionData) return;
+
+  lastMqttSnapshotByRoom.set(cleanRoom, snapshot);
+
+  const q = snapshot.questionData;
+  const contentHash = JSON.stringify({
+    qid: q.qid,
+    qNum: q.questionNumber,
+    phase: q.phase,
+    isAnswered: q.isAnswered,
+    selected: q.selectedChoice,
+    correct: q.correctChoice,
+    struck: q.struckChoices,
+    stemLen: (q.stemText || '').length,
+    expLen: (q.explanationText || '').length,
+    ttsPlaying: q.tts && q.tts.isPlaying,
+    ttsPhrase: q.tts && q.tts.currentPhraseIdx
+  });
+
+  const now = Date.now();
+  const prevHash = lastMqttPublishedHashByRoom.get(cleanRoom);
+  const prevTime = lastMqttPublishedTimeByRoom.get(cleanRoom) || 0;
+
+  if (!force && prevHash === contentHash && now - prevTime < 3500) {
+    return;
+  }
+
+  lastMqttPublishedHashByRoom.set(cleanRoom, contentHash);
+  lastMqttPublishedTimeByRoom.set(cleanRoom, now);
+
+  const jsonStr = JSON.stringify(snapshot);
+  for (const conn of mqttConnections) {
+    conn.publishState(jsonStr);
+  }
+}
+
+// Inicializa o Relay MQTT automaticamente ao carregar o Service Worker se já houver sala criada
+chrome.storage.local.get(['qbankly_remote_room_id'], (store) => {
+  if (store && store.qbankly_remote_room_id) {
+    ensureDesktopMqttRelay(store.qbankly_remote_room_id);
+  }
+});
+
 

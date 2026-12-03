@@ -4078,15 +4078,19 @@ function abrirModalQrCodeRemoto() {
                 <img id="qbankly-qr-image" src="" alt="QR Code Controle Remoto" style="width: 210px; height: 210px; display: block;" />
             </div>
 
-            <div style="background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 10px 14px; margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between;">
+            <div style="background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 10px 14px; margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between;">
                 <div style="text-align: left;">
-                    <div style="font-size: 10px; color: #94a3b8; font-weight: 700; text-transform: uppercase;">Código da Sala</div>
+                    <div style="font-size: 10px; color: #94a3b8; font-weight: 700; text-transform: uppercase;">Código da Sala (Cloud WebSocket)</div>
                     <div id="qbankly-qr-room-code" style="font-size: 20px; font-weight: 900; font-family: monospace; color: #38bdf8; letter-spacing: 2px;">------</div>
                 </div>
                 <div style="display: flex; gap: 6px;">
                     <button id="qbankly-qr-copy-link" style="padding: 8px 12px; border-radius: 8px; border: 1px solid #3b82f6; background: #2563eb; color: #fff; font-size: 11px; font-weight: 800; cursor: pointer;">📋 Copiar Link</button>
                     <button id="qbankly-qr-new-code" title="Gerar novo código" style="padding: 8px 10px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #cbd5e1; font-size: 11px; font-weight: 700; cursor: pointer;">🔄</button>
                 </div>
+            </div>
+
+            <div id="qbankly-qr-target-url" style="font-size: 10.5px; color: #64748b; font-family: monospace; margin-bottom: 10px; word-break: break-all;">
+                https://usmle-study-tools.vercel.app/remote
             </div>
 
             <div id="qbankly-qr-connection-banner" style="padding: 8px 12px; border-radius: 10px; background: rgba(59,130,246,0.12); border: 1px solid rgba(59,130,246,0.3); color: #93c5fd; font-size: 11.5px; font-weight: 700;">
@@ -4130,6 +4134,8 @@ function atualizarDadosModalQrCode(regenerate = false) {
             modal.setAttribute('data-remote-url', remoteUrl);
             const codeEl = document.getElementById('qbankly-qr-room-code');
             if (codeEl) codeEl.textContent = resp.roomId;
+            const urlEl = document.getElementById('qbankly-qr-target-url');
+            if (urlEl) urlEl.textContent = remoteUrl;
             const imgEl = document.getElementById('qbankly-qr-image');
             if (imgEl) {
                 imgEl.src = `https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=6&data=${encodeURIComponent(remoteUrl)}`;
@@ -4609,7 +4615,11 @@ chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
     if (request.comando === 'desativar_mic') { isMicActive = false; if(globalRecognition) globalRecognition.stop(); playBeep(false); }
 
     if (request.type === 'EXECUTE_REMOTE_COMMAND' && request.commandObj) {
-        executarComandoRemotoMobile(request.commandObj);
+        const cmdId = request.commandObj.id;
+        if (!cmdId || !processedRemoteCommandIds.has(cmdId)) {
+            if (cmdId) processedRemoteCommandIds.add(cmdId);
+            executarComandoRemotoMobile(request.commandObj);
+        }
         sendResponse({ success: true });
         return true;
     }

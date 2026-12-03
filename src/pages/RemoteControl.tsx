@@ -39,7 +39,142 @@ import {
   Sliders
 } from 'lucide-react';
 
-const PUBLIC_SHARED_APP_URL = 'https://ais-pre-uyia7fsfo4ccgjhz6kzehy-425901999385.us-east1.run.app';
+const PUBLIC_SHARED_APP_URL = 'https://usmle-study-tools.vercel.app';
+
+const MQTT_BROKERS = [
+  'wss://broker.emqx.io:8084/mqtt',
+  'wss://broker.hivemq.com:8884/mqtt'
+];
+
+function mqttEncodeVarInt(len: number): Uint8Array {
+  const bytes: number[] = [];
+  let rem = len;
+  do {
+    let b = rem % 128;
+    rem = Math.floor(rem / 128);
+    if (rem > 0) b |= 128;
+    bytes.push(b);
+  } while (rem > 0);
+  return new Uint8Array(bytes);
+}
+
+function mqttEncodeUtf8(str: string): Uint8Array {
+  const enc = new TextEncoder().encode(str);
+  const out = new Uint8Array(2 + enc.length);
+  out[0] = (enc.length >> 8) & 0xff;
+  out[1] = enc.length & 0xff;
+  out.set(enc, 2);
+  return out;
+}
+
+function mqttConcatBytes(...arrays: Uint8Array[]): Uint8Array {
+  const total = arrays.reduce((acc, a) => acc + a.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const a of arrays) {
+    out.set(a, offset);
+    offset += a.length;
+  }
+  return out;
+}
+
+function buildMqttConnectPacket(clientId: string): Uint8Array {
+  const vh = new Uint8Array([0x00, 0x04, 0x4d, 0x51, 0x54, 0x54, 0x04, 0x02, 0x00, 0x3c]);
+  const pl = mqttEncodeUtf8(clientId);
+  return mqttConcatBytes(new Uint8Array([0x10]), mqttEncodeVarInt(vh.length + pl.length), vh, pl);
+}
+
+function buildMqttSubscribePacket(packetId: number, topic: string): Uint8Array {
+  const vh = new Uint8Array([(packetId >> 8) & 0xff, packetId & 0xff]);
+  const pl = mqttConcatBytes(mqttEncodeUtf8(topic), new Uint8Array([0x00]));
+  return mqttConcatBytes(new Uint8Array([0x82]), mqttEncodeVarInt(vh.length + pl.length), vh, pl);
+}
+
+function buildMqttPublishPacket(topic: string, payloadStr: string, retain = false): Uint8Array {
+  const t = mqttEncodeUtf8(topic);
+  const p = new TextEncoder().encode(payloadStr);
+  const header = new Uint8Array([0x30 | (retain ? 0x01 : 0x00)]);
+  return mqttConcatBytes(header, mqttEncodeVarInt(t.length + p.length), t, p);
+}
+
+function parseIncomingMqttStream(
+  buffer: Uint8Array,
+  onPublish: (topic: string, payloadStr: string) => void
+): Uint8Array {
+  let offset = 0;
+  while (offset < buffer.length) {
+    const type = buffer[offset];
+    let mult = 1;
+    let remLen = 0;
+    let idx = offset + 1;
+    let byte = 0;
+    do {
+      if (idx >= buffer.length) return buffer.slice(offset);
+      byte = buffer[idx++];
+      remLen += (byte & 127) * mult;
+      mult *= 128;
+    } while ((byte & 128) !== 0);
+
+    if (idx + remLen > buffer.length) return buffer.slice(offset);
+    const packetType = (type >> 4) & 0x0f;
+    if (packetType === 3) {
+      const qos = (type >> 1) & 0x03;
+      const tLen = (buffer[idx] << 8) | buffer[idx + 1];
+      const topic = new TextDecoder().decode(buffer.slice(idx + 2, idx + 2 + tLen));
+      let pStart = idx + 2 + tLen;
+      if (qos > 0) pStart += 2;
+      const payloadStr = new TextDecoder().decode(buffer.slice(pStart, idx + remLen));
+      onPublish(topic, payloadStr);
+    }
+    offset = idx + remLen;
+  }
+  return new Uint8Array(0);
+}
+
+async function translateTextClientSidePtBr(text: string): Promise<string> {
+  if (!text || typeof text !== 'string' || !text.trim()) return '';
+  const clean = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+
+  try {
+    const chunks: string[] = [];
+    let remaining = clean;
+    while (remaining.length > 0) {
+      if (remaining.length <= 1500) {
+        chunks.push(remaining);
+        break;
+      }
+      let splitIdx = remaining.lastIndexOf('. ', 1500);
+      if (splitIdx < 400) splitIdx = remaining.lastIndexOf(' ', 1500);
+      if (splitIdx < 200) splitIdx = 1500;
+      chunks.push(remaining.slice(0, splitIdx + 1));
+      remaining = remaining.slice(splitIdx + 1).trim();
+    }
+
+    const translatedParts: string[] = [];
+    for (const chunk of chunks) {
+      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=pt&dt=t&q=${encodeURIComponent(
+        chunk
+      )}`;
+      const res = await fetch(url);
+      if (res.ok) {
+        const json = await res.json();
+        if (Array.isArray(json) && Array.isArray(json[0])) {
+          translatedParts.push(
+            json[0].map((seg: any) => (seg && seg[0] ? seg[0] : '')).join('')
+          );
+        } else {
+          translatedParts.push(chunk);
+        }
+      } else {
+        translatedParts.push(chunk);
+      }
+    }
+    return translatedParts.join(' ').trim();
+  } catch {
+    return clean;
+  }
+}
 
 interface RemoteChoice {
   letter: string;
@@ -132,12 +267,12 @@ export default function RemoteControl() {
 
   const [roomId, setRoomId] = useState<string>(() => {
     const fromUrl = (searchParams.get('room') || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
-    if (fromUrl && fromUrl.length >= 4) {
+    if (fromUrl && fromUrl.length >= 3) {
       localStorage.setItem('qbankly_remote_room_id', fromUrl);
       return fromUrl;
     }
     const saved = (localStorage.getItem('qbankly_remote_room_id') || '').trim().toUpperCase();
-    if (saved && saved.length >= 4) return saved;
+    if (saved && saved.length >= 3) return saved;
     const created = generateRoomId();
     localStorage.setItem('qbankly_remote_room_id', created);
     return created;
@@ -151,6 +286,7 @@ export default function RemoteControl() {
   const [qState, setQState] = useState<RemoteQBankState | null>(null);
   const [desktopOnline, setDesktopOnline] = useState(false);
   const [lastCmdFeedback, setLastCmdFeedback] = useState<string | null>(null);
+  const mqttSocketsRef = useRef<WebSocket[]>([]);
 
   // Modos de visualização no celular
   const [viewMode, setViewMode] = useState<'reading' | 'gamepad' | 'audio'>('reading');
@@ -214,14 +350,62 @@ export default function RemoteControl() {
     }
   }, [roomId, searchParams, setSearchParams]);
 
-  // Enviar comando para a extensão desktop
+  // Enviar comando para a extensão desktop (via Cloud WebSocket MQTT em < 30ms + Fallback local)
   const sendCommand = useCallback(
     async (type: string, payload: Record<string, any> = {}, feedbackLabel?: string) => {
       if (!roomId) return;
       triggerHaptic(20);
       if (feedbackLabel) showToast(feedbackLabel);
+
+      // Atualização otimista imediata na UI do celular (0ms de resposta visual)
+      if (type === 'SELECT_CHOICE' && payload.letter) {
+        setQState((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            selectedChoice: payload.letter,
+            choices: (prev.choices || []).map((c) => ({
+              ...c,
+              isSelected: c.letter === payload.letter
+            }))
+          };
+        });
+      } else if (type === 'STRIKE_CHOICE' && payload.letter) {
+        setQState((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            choices: (prev.choices || []).map((c) =>
+              c.letter === payload.letter ? { ...c, isStruck: !c.isStruck } : c
+            )
+          };
+        });
+      }
+
+      const cmdId = `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const cmdPacketObj = {
+        id: cmdId,
+        roomId,
+        command: type,
+        type,
+        payload,
+        timestamp: Date.now()
+      };
+
+      const cmdTopic = `usmle-qbankly-v3/room/${roomId}/cmd`;
+      const mqttFrame = buildMqttPublishPacket(cmdTopic, JSON.stringify(cmdPacketObj), false);
+
+      for (const ws of mqttSocketsRef.current) {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(mqttFrame);
+          } catch (_) {}
+        }
+      }
+
+      // Fallback silencioso para ambiente local se disponível
       try {
-        await fetch('/api/remote/command', {
+        fetch('/api/remote/command', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -231,64 +415,168 @@ export default function RemoteControl() {
               payload
             }
           })
-        });
-      } catch (e) {
-        console.error('Erro ao enviar comando remoto:', e);
-      }
+        }).catch(() => {});
+      } catch (_) {}
     },
     [roomId, showToast]
   );
 
-  // Conexão SSE + Polling de fallback para estado da questão em tempo real
+  // Conexão em Tempo Real via Cloud WebSocket MQTT (funciona 100% na Vercel sem backend) + Fallback local
   useEffect(() => {
     if (!roomId) return;
 
-    let es: EventSource | null = null;
     let isMounted = true;
+    const activeSockets: WebSocket[] = [];
+    const timers: any[] = [];
 
-    const connectSSE = () => {
-      try {
-        es = new EventSource(`/api/remote/stream/${encodeURIComponent(roomId)}?role=mobile`);
-        es.onmessage = (event) => {
-          if (!isMounted) return;
-          try {
-            const msg = JSON.parse(event.data);
-            if (msg.type === 'INIT' || msg.type === 'STATE_UPDATE') {
-              if (msg.state) {
-                setQState(msg.state);
-                setDesktopOnline(Date.now() - (msg.state.updatedAt || 0) < 25000);
-              }
-            }
-          } catch (_) {}
-        };
-      } catch (_) {}
+    const stateTopic = `usmle-qbankly-v3/room/${roomId}/state`;
+    const presenceTopic = `usmle-qbankly-v3/room/${roomId}/presence`;
+    const cmdTopic = `usmle-qbankly-v3/room/${roomId}/cmd`;
+
+    const applyIncomingState = (rawState: any) => {
+      if (!isMounted || !rawState) return;
+      const qData = rawState.state || rawState.questionData || (rawState.stemText !== undefined ? rawState : null);
+      if (qData) {
+        setQState((prev) => {
+          if (prev && prev.updatedAt && qData.updatedAt && qData.updatedAt < prev.updatedAt) {
+            return prev;
+          }
+          return qData;
+        });
+        setDesktopOnline(true);
+      }
     };
 
-    connectSSE();
+    // Conecta aos brokers MQTT-over-WSS em paralelo para latência zero e redundância
+    MQTT_BROKERS.forEach((brokerUrl) => {
+      let ws: WebSocket | null = null;
+      let rxBuffer = new Uint8Array(0);
+      let pingInterval: any = null;
+      let reconnectTimeout: any = null;
 
-    // Solicita sincronia imediata à extensão
-    sendCommand('REQUEST_SYNC');
+      const connectBroker = () => {
+        if (!isMounted) return;
+        try {
+          ws = new WebSocket(brokerUrl, 'mqtt');
+          ws.binaryType = 'arraybuffer';
+          activeSockets.push(ws);
+          mqttSocketsRef.current = activeSockets;
 
-    const pollInterval = setInterval(async () => {
-      try {
-        const resp = await fetch(`/api/remote/state/${encodeURIComponent(roomId)}?role=mobile`);
-        if (!resp.ok || !isMounted) return;
-        const data = await resp.json();
-        if (data && data.state) {
-          setQState(data.state);
-          setDesktopOnline(Boolean(data.desktopConnected));
-        } else {
-          setDesktopOnline(false);
+          ws.onopen = () => {
+            if (!isMounted || !ws) return;
+            const clientId = `qbk_mob_${roomId}_${Math.random().toString(36).slice(2, 8)}`;
+            ws.send(buildMqttConnectPacket(clientId));
+
+            const initTimer = setTimeout(() => {
+              if (!isMounted || !ws || ws.readyState !== WebSocket.OPEN) return;
+              // 1. Inscreve no tópico de estado da questão (recebe mensagem retida imediatamente!)
+              ws.send(buildMqttSubscribePacket(1, stateTopic));
+
+              // 2. Anuncia presença mobile online para a extensão no PC
+              ws.send(
+                buildMqttPublishPacket(
+                  presenceTopic,
+                  JSON.stringify({ role: 'mobile', roomId, connected: true, ts: Date.now() }),
+                  true
+                )
+              );
+
+              // 3. Solicita push imediato da questão ativa na tela do Qbankly
+              ws.send(
+                buildMqttPublishPacket(
+                  cmdTopic,
+                  JSON.stringify({
+                    id: `sync-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    command: 'REQUEST_SYNC',
+                    type: 'REQUEST_SYNC',
+                    payload: {},
+                    timestamp: Date.now()
+                  }),
+                  false
+                )
+              );
+            }, 120);
+            timers.push(initTimer);
+
+            pingInterval = setInterval(() => {
+              if (ws && ws.readyState === WebSocket.OPEN) {
+                try {
+                  ws.send(new Uint8Array([0xc0, 0x00]));
+                  ws.send(
+                    buildMqttPublishPacket(
+                      presenceTopic,
+                      JSON.stringify({ role: 'mobile', roomId, connected: true, ts: Date.now() }),
+                      true
+                    )
+                  );
+                } catch (_) {}
+              }
+            }, 15000);
+          };
+
+          ws.onmessage = (evt) => {
+            if (!isMounted || !evt.data) return;
+            const chunk = new Uint8Array(evt.data);
+            rxBuffer = mqttConcatBytes(rxBuffer, chunk);
+            rxBuffer = parseIncomingMqttStream(rxBuffer, (topic, payloadStr) => {
+              if (topic === stateTopic) {
+                try {
+                  const parsed = JSON.parse(payloadStr);
+                  applyIncomingState(parsed);
+                } catch (_) {}
+              }
+            });
+          };
+
+          ws.onclose = () => {
+            if (pingInterval) clearInterval(pingInterval);
+            if (isMounted) {
+              reconnectTimeout = setTimeout(connectBroker, 2500);
+            }
+          };
+
+          ws.onerror = () => {};
+        } catch (_) {
+          if (isMounted) {
+            reconnectTimeout = setTimeout(connectBroker, 3500);
+          }
         }
-      } catch (_) {}
-    }, 1400);
+      };
+
+      connectBroker();
+    });
+
+    // Fallback local (apenas se estiver rodando localmente com Express)
+    const isLocalOrPreview =
+      window.location.hostname === 'localhost' || window.location.hostname.includes('.run.app');
+    let pollInterval: any = null;
+    if (isLocalOrPreview) {
+      pollInterval = setInterval(async () => {
+        try {
+          const resp = await fetch(`/api/remote/state/${encodeURIComponent(roomId)}?role=mobile`);
+          if (!resp.ok || !isMounted) return;
+          const ct = resp.headers.get('content-type') || '';
+          if (!ct.includes('application/json')) return;
+          const data = await resp.json();
+          if (data && (data.state || data.questionData)) {
+            applyIncomingState(data);
+          }
+        } catch (_) {}
+      }, 1800);
+    }
 
     return () => {
       isMounted = false;
-      if (es) es.close();
-      clearInterval(pollInterval);
+      timers.forEach((t) => clearTimeout(t));
+      if (pollInterval) clearInterval(pollInterval);
+      activeSockets.forEach((s) => {
+        try {
+          s.close();
+        } catch (_) {}
+      });
+      mqttSocketsRef.current = [];
     };
-  }, [roomId, sendCommand]);
+  }, [roomId]);
 
   // Chave única da questão atual para cache de tradução
   const currentQKey = qState
@@ -298,12 +586,12 @@ export default function RemoteControl() {
   const currentTranslation: TranslatedBundle | undefined = currentQKey ? translations[currentQKey] : undefined;
 
   // Função que traduz a questão atual (Enunciado, Alternativas, Explicação e Educational Objective) para PT-BR
+  // Funciona 100% client-side no navegador do celular na Vercel (sem precisar de backend Node!)
   const ensureCurrentQuestionTranslated = useCallback(
     async (stateToTranslate: RemoteQBankState | null): Promise<TranslatedBundle | null> => {
       if (!stateToTranslate) return null;
       const qKey = `${stateToTranslate.externalId || 'q'}_${stateToTranslate.questionNumber || 0}_${(stateToTranslate.stemText || '').slice(0, 40)}`;
       if (translations[qKey] && translations[qKey].stem) {
-        // Se já traduziu o stem, mas agora respondeu e tem explicação nova ainda não traduzida:
         const hasNewExp = stateToTranslate.explanationText && !translations[qKey].explanation;
         if (!hasNewExp) {
           return translations[qKey];
@@ -312,38 +600,29 @@ export default function RemoteControl() {
 
       setIsTranslatingView(true);
       try {
-        const fields: Record<string, string> = {};
-        if (stateToTranslate.stemText) fields.stem = stateToTranslate.stemText;
-        if (stateToTranslate.educationalObjective) fields.objective = stateToTranslate.educationalObjective;
-        if (stateToTranslate.explanationText) fields.explanation = stateToTranslate.explanationText;
-        (stateToTranslate.choices || []).forEach((c) => {
-          fields[`choice_${c.letter}`] = c.text;
-        });
+        const [stemPt, objPt, expPt] = await Promise.all([
+          stateToTranslate.stemText ? translateTextClientSidePtBr(stateToTranslate.stemText) : Promise.resolve(''),
+          stateToTranslate.educationalObjective
+            ? translateTextClientSidePtBr(stateToTranslate.educationalObjective)
+            : Promise.resolve(''),
+          stateToTranslate.explanationText
+            ? translateTextClientSidePtBr(stateToTranslate.explanationText)
+            : Promise.resolve('')
+        ]);
 
-        const resp = await fetch('/api/remote/translate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            roomId,
-            qid: qKey,
-            targetLang: 'pt',
-            fields
-          })
-        });
-
-        if (!resp.ok) throw new Error('Falha na tradução');
-        const data = await resp.json();
-        const tf = data.translatedFields || {};
         const choiceMap: Record<string, string> = {};
-        (stateToTranslate.choices || []).forEach((c) => {
-          choiceMap[c.letter] = tf[`choice_${c.letter}`] || c.text;
-        });
+        await Promise.all(
+          (stateToTranslate.choices || []).map(async (c) => {
+            const ptChoice = c.text ? await translateTextClientSidePtBr(c.text) : '';
+            choiceMap[c.letter] = ptChoice || c.text;
+          })
+        );
 
         const bundle: TranslatedBundle = {
           qidKey: qKey,
-          stem: tf.stem || stateToTranslate.stemText,
-          objective: tf.objective || stateToTranslate.educationalObjective,
-          explanation: tf.explanation || stateToTranslate.explanationText,
+          stem: stemPt || stateToTranslate.stemText,
+          objective: objPt || stateToTranslate.educationalObjective,
+          explanation: expPt || stateToTranslate.explanationText,
           choices: choiceMap
         };
 
@@ -356,7 +635,7 @@ export default function RemoteControl() {
         setIsTranslatingView(false);
       }
     },
-    [roomId, translations]
+    [translations]
   );
 
   // Traduz automaticamente quando displayLang é 'pt' ou 'bilingual'
