@@ -980,6 +980,182 @@ if (inputTargetQBank && checkAutoSync) {
   });
 }
 
+// =========================================================================
+// LIMPEZA VISUAL NA PÁGINA DO Q-BANK (NOTIFICAÇÕES, AVISOS & FLUTUANTES)
+// =========================================================================
+const btnHeaderCleanUi = document.getElementById('btn-header-clean-ui');
+const cleanUiStatusBadge = document.getElementById('clean-ui-status-badge');
+const cleanUiGranularList = document.getElementById('clean-ui-granular-list');
+const chkHideAllFloating = document.getElementById('chk-hide-all-floating');
+const chkHideNotifications = document.getElementById('chk-hide-notifications');
+const chkHideSideDrawer = document.getElementById('chk-hide-side-drawer');
+const chkHideTtsBar = document.getElementById('chk-hide-tts-bar');
+const chkHideTtsHighlights = document.getElementById('chk-hide-tts-highlights');
+const chkMuteVoiceFeedback = document.getElementById('chk-mute-voice-feedback');
+const btnClearFloatingNow = document.getElementById('btn-clear-floating-now');
+
+const CLEAN_UI_STORAGE_KEYS = [
+  'ocultarTodosFlutuantes',
+  'ocultarNotificacoes',
+  'ocultarBotoesFlutuantes',
+  'ocultarBarraTtsFlutuante',
+  'ocultarDestaquesTts',
+  'silenciarAvisosSonoros'
+];
+
+function updateCleanUiVisualIndicators(state) {
+  const isAll = Boolean(state.ocultarTodosFlutuantes);
+  const activeCount = [
+    state.ocultarNotificacoes,
+    state.ocultarBotoesFlutuantes,
+    state.ocultarBarraTtsFlutuante,
+    state.ocultarDestaquesTts,
+    state.silenciarAvisosSonoros
+  ].filter(Boolean).length;
+
+  if (btnHeaderCleanUi) {
+    if (isAll) {
+      btnHeaderCleanUi.textContent = '🧹 Oculto';
+      btnHeaderCleanUi.style.background = 'rgba(239,68,68,0.35)';
+      btnHeaderCleanUi.style.borderColor = 'rgba(248,113,113,0.75)';
+    } else if (activeCount > 0) {
+      btnHeaderCleanUi.textContent = `🧹 (${activeCount})`;
+      btnHeaderCleanUi.style.background = 'rgba(245,158,11,0.3)';
+      btnHeaderCleanUi.style.borderColor = 'rgba(251,191,36,0.65)';
+    } else {
+      btnHeaderCleanUi.textContent = '🧹 Tela';
+      btnHeaderCleanUi.style.background = 'rgba(255,255,255,0.15)';
+      btnHeaderCleanUi.style.borderColor = 'rgba(255,255,255,0.25)';
+    }
+  }
+
+  if (cleanUiStatusBadge) {
+    if (isAll) {
+      cleanUiStatusBadge.textContent = 'Tudo Oculto';
+      cleanUiStatusBadge.style.color = '#dc2626';
+    } else if (activeCount > 0) {
+      cleanUiStatusBadge.textContent = `${activeCount} filtro(s) ativo(s)`;
+      cleanUiStatusBadge.style.color = '#d97706';
+    } else {
+      cleanUiStatusBadge.textContent = 'Padrão (Visível)';
+      cleanUiStatusBadge.style.color = '#64748b';
+    }
+  }
+
+  if (cleanUiGranularList) {
+    cleanUiGranularList.style.opacity = isAll ? '0.55' : '1';
+  }
+}
+
+function readCleanUiStateFromDom() {
+  return {
+    ocultarTodosFlutuantes: Boolean(chkHideAllFloating && chkHideAllFloating.checked),
+    ocultarNotificacoes: Boolean(chkHideNotifications && chkHideNotifications.checked),
+    ocultarBotoesFlutuantes: Boolean(chkHideSideDrawer && chkHideSideDrawer.checked),
+    ocultarBarraTtsFlutuante: Boolean(chkHideTtsBar && chkHideTtsBar.checked),
+    ocultarDestaquesTts: Boolean(chkHideTtsHighlights && chkHideTtsHighlights.checked),
+    silenciarAvisosSonoros: Boolean(chkMuteVoiceFeedback && chkMuteVoiceFeedback.checked)
+  };
+}
+
+function applyCleanUiStateToDom(store) {
+  if (chkHideAllFloating && store.ocultarTodosFlutuantes !== undefined) {
+    chkHideAllFloating.checked = Boolean(store.ocultarTodosFlutuantes);
+  }
+  if (chkHideNotifications && store.ocultarNotificacoes !== undefined) {
+    chkHideNotifications.checked = Boolean(store.ocultarNotificacoes);
+  }
+  if (chkHideSideDrawer && store.ocultarBotoesFlutuantes !== undefined) {
+    chkHideSideDrawer.checked = Boolean(store.ocultarBotoesFlutuantes);
+  }
+  if (chkHideTtsBar && store.ocultarBarraTtsFlutuante !== undefined) {
+    chkHideTtsBar.checked = Boolean(store.ocultarBarraTtsFlutuante);
+  }
+  if (chkHideTtsHighlights && store.ocultarDestaquesTts !== undefined) {
+    chkHideTtsHighlights.checked = Boolean(store.ocultarDestaquesTts);
+  }
+  if (chkMuteVoiceFeedback && store.silenciarAvisosSonoros !== undefined) {
+    chkMuteVoiceFeedback.checked = Boolean(store.silenciarAvisosSonoros);
+  }
+  updateCleanUiVisualIndicators(readCleanUiStateFromDom());
+}
+
+function sendClearFloatingToActiveTab() {
+  chrome.tabs.query({ active: true, currentWindow: true }, (activeTabs) => {
+    if (activeTabs && activeTabs[0] && activeTabs[0].id) {
+      chrome.tabs.sendMessage(
+        activeTabs[0].id,
+        { type: 'CLEAR_PAGE_FLOATING_ELEMENTS' },
+        () => {
+          void chrome.runtime.lastError;
+        }
+      );
+    }
+  });
+}
+
+chrome.storage.local.get(CLEAN_UI_STORAGE_KEYS, (store) => {
+  applyCleanUiStateToDom(store || {});
+});
+
+[
+  chkHideAllFloating,
+  chkHideNotifications,
+  chkHideSideDrawer,
+  chkHideTtsBar,
+  chkHideTtsHighlights,
+  chkMuteVoiceFeedback
+].forEach((chk) => {
+  if (!chk) return;
+  chk.addEventListener('change', () => {
+    const nextState = readCleanUiStateFromDom();
+    chrome.storage.local.set(nextState, () => {
+      updateCleanUiVisualIndicators(nextState);
+      if (chk === chkHideAllFloating && nextState.ocultarTodosFlutuantes) {
+        sendClearFloatingToActiveTab();
+        showToast('🧹 Modo Silencioso Total ativado na aba do Q-Bank!');
+      } else if (chk === chkHideAllFloating && !nextState.ocultarTodosFlutuantes) {
+        showToast('👁️ Elementos da extensão restaurados conforme filtros.');
+      }
+    });
+  });
+});
+
+if (btnHeaderCleanUi) {
+  btnHeaderCleanUi.addEventListener('click', () => {
+    const current = readCleanUiStateFromDom();
+    const nextVal = !current.ocultarTodosFlutuantes;
+    if (chkHideAllFloating) chkHideAllFloating.checked = nextVal;
+    const nextState = { ...current, ocultarTodosFlutuantes: nextVal };
+    chrome.storage.local.set({ ocultarTodosFlutuantes: nextVal }, () => {
+      updateCleanUiVisualIndicators(nextState);
+      if (nextVal) {
+        sendClearFloatingToActiveTab();
+        showToast('🧹 Notificações, avisos e flutuantes ocultados na página!');
+      } else {
+        showToast('👁️ Elementos na tela do Q-Bank restaurados!');
+      }
+    });
+  });
+}
+
+if (btnClearFloatingNow) {
+  btnClearFloatingNow.addEventListener('click', () => {
+    sendClearFloatingToActiveTab();
+    showToast('🧹 Avisos, toasts e modais limpos da tela atual!');
+  });
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  const hasCleanChange = CLEAN_UI_STORAGE_KEYS.some((k) => Boolean(changes[k]));
+  if (hasCleanChange) {
+    chrome.storage.local.get(CLEAN_UI_STORAGE_KEYS, (store) => {
+      applyCleanUiStateToDom(store || {});
+    });
+  }
+});
+
 // --- Som do Pacer (Web Audio API) ---
 let soundEnabled = true;
 let audioCtx = null;

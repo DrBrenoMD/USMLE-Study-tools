@@ -526,6 +526,7 @@
     <div class="brand-right">
       <button class="btn-header-sound" id="btn-header-qr-remote" title="Parear Celular via QR Code" style="background: rgba(16,185,129,0.28); border-color: rgba(16,185,129,0.5);">📱 QR</button>
       <button class="btn-header-sound" id="btn-open-sidepanel" title="Fixar no Painel Lateral (Side Panel) do Chrome/Edge">📐 Painel</button>
+      <button class="btn-header-sound" id="btn-header-clean-ui" title="Ocultar ou restaurar notificações, avisos e elementos flutuantes na tela do Q-Bank">🧹 Tela</button>
       <button class="btn-header-sound" id="btn-sound-toggle" title="Alternar som do Pacer">🔊 Som</button>
       <span class="badge-version">v3.1</span>
     </div>
@@ -1122,6 +1123,50 @@
           📚 Banco de Questões
         </button>
       </div>
+    </div>
+
+    <!-- Card de Limpeza Visual: Remover Notificações, Avisos & Elementos Flutuantes -->
+    <div class="card" id="card-clean-ui-settings" style="border-color: #cbd5e1; background: #ffffff;">
+      <div class="card-header">
+        <span>🧹 Notificações, Avisos & Flutuantes na Página</span>
+        <span id="clean-ui-status-badge" style="font-size: 9px; font-weight: 800; color: #64748b;">Padrão (Visível)</span>
+      </div>
+
+      <div style="font-size: 10px; color: #64748b; margin-bottom: 8px; line-height: 1.35;">
+        Escolha o que deseja ocultar da tela do Q-Bank. A captura de questões pela API, atalhos de teclado e o controle remoto continuam funcionando em segundo plano.
+      </div>
+
+      <label style="display: flex; align-items: center; gap: 7px; cursor: pointer; padding: 7px 9px; border-radius: 8px; background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; font-weight: 800; font-size: 10.5px; margin-bottom: 8px;">
+        <input type="checkbox" id="chk-hide-all-floating">
+        <span>Modo Silencioso Total (Remover todos os flutuantes, avisos e notificações)</span>
+      </label>
+
+      <div id="clean-ui-granular-list" style="display: flex; flex-direction: column; gap: 6px; padding-left: 2px; margin-bottom: 10px;">
+        <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 10.5px; color: #334155;">
+          <input type="checkbox" id="chk-hide-notifications">
+          <span>Remover notificações e avisos flutuantes (Toasts & feedback)</span>
+        </label>
+        <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 10.5px; color: #334155;">
+          <input type="checkbox" id="chk-hide-side-drawer">
+          <span>Remover botão e gaveta lateral direita (⚡ Q-Bank / +Fila / 📱)</span>
+        </label>
+        <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 10.5px; color: #334155;">
+          <input type="checkbox" id="chk-hide-tts-bar">
+          <span>Remover barra e botão flutuante do leitor TTS (🔊)</span>
+        </label>
+        <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 10.5px; color: #334155;">
+          <input type="checkbox" id="chk-hide-tts-highlights">
+          <span>Remover destaque amarelo no texto durante leitura TTS</span>
+        </label>
+        <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 10.5px; color: #334155;">
+          <input type="checkbox" id="chk-mute-voice-feedback">
+          <span>Silenciar avisos falados e bipes de confirmação</span>
+        </label>
+      </div>
+
+      <button class="btn-secondary" id="btn-clear-floating-now" style="width: 100%; font-size: 10.5px; font-weight: 800; color: #0f172a; border-color: #94a3b8; background: #f8fafc;">
+        🧹 Limpar Elementos Flutuantes da Aba Atual Agora
+      </button>
     </div>
   </div>
 

@@ -11,19 +11,46 @@ let configAtual = {
     kbLer: 'alt+l', kbRepEnunciado: 'alt+e', kbRepAlt: 'alt+a', kbExp: 'alt+x', kbObj: 'alt+o',
     kbProx: 'alt+n', kbAnt: 'alt+b', kbSubmit: 'alt+enter', kbPlay: 'alt+p', kbStop: 'alt+s',
     kbPrevPhrase: 'alt+arrowleft', kbNextPhrase: 'alt+arrowright',
-    vozEscolhida: 'default', velocidadeVoz: 1.1, autoRead: false
+    vozEscolhida: 'default', velocidadeVoz: 1.1, autoRead: false,
+    ocultarTodosFlutuantes: false,
+    ocultarNotificacoes: false,
+    ocultarBotoesFlutuantes: false,
+    ocultarBarraTtsFlutuante: false,
+    silenciarAvisosSonoros: false,
+    ocultarDestaquesTts: false
 };
 
+let configCarregada = false;
+
 function aplicarConfiguracoes(result) {
+    configCarregada = true;
     Object.keys(configAtual).forEach(key => { if (result[key] !== undefined) configAtual[key] = result[key]; });
+    if (typeof aplicarVisibilidadeElementosExtensao === 'function') {
+        aplicarVisibilidadeElementosExtensao();
+    }
 }
 chrome.storage.local.get(Object.keys(configAtual), aplicarConfiguracoes);
 
 // --- Ponte Universal entre Abas (Sincronização com o Pacer) ---
 chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName === 'local') {
+        let mudouVisibilidade = false;
+        const visKeys = [
+            'ocultarTodosFlutuantes',
+            'ocultarNotificacoes',
+            'ocultarBotoesFlutuantes',
+            'ocultarBarraTtsFlutuante',
+            'silenciarAvisosSonoros',
+            'ocultarDestaquesTts'
+        ];
         for (let [key, { newValue }] of Object.entries(changes)) {
-            if (configAtual[key] !== undefined) configAtual[key] = newValue;
+            if (configAtual[key] !== undefined) {
+                configAtual[key] = newValue;
+                if (visKeys.includes(key)) mudouVisibilidade = true;
+            }
+        }
+        if (mudouVisibilidade && typeof aplicarVisibilidadeElementosExtensao === 'function') {
+            aplicarVisibilidadeElementosExtensao();
         }
         // Se este script estiver rodando na aba onde o Pacer está aberto, ele repassa o evento para a página
         if (changes.pacer_action && changes.pacer_action.newValue) {
@@ -424,17 +451,27 @@ function criarBarraUI() {
 }
 
 function atualizarBarraUI(estado) {
+    if (configAtual.ocultarTodosFlutuantes || configAtual.ocultarBarraTtsFlutuante) {
+        esconderBarraUI();
+        return;
+    }
     const bar = document.getElementById('qbankly-tts-bar');
     const launcher = document.getElementById('qbankly-tts-launcher');
     if (!bar) criarBarraUI();
-    if (launcher.style.display !== 'flex') bar.style.display = 'flex';
-    document.getElementById('tts-btn-play').innerText = estado === 'pausado' ? '▶️' : '⏸️';
+    const finalBar = document.getElementById('qbankly-tts-bar');
+    const finalLauncher = document.getElementById('qbankly-tts-launcher');
+    if (finalBar && finalLauncher && finalLauncher.style.display !== 'flex') {
+        finalBar.style.display = 'flex';
+    }
+    const btnPlay = document.getElementById('tts-btn-play');
+    if (btnPlay) btnPlay.innerText = estado === 'pausado' ? '▶️' : '⏸️';
 }
 
 function esconderBarraUI() {
     const bar = document.getElementById('qbankly-tts-bar');
     const launcher = document.getElementById('qbankly-tts-launcher');
-    if (bar) { bar.style.display = 'none'; launcher.style.display = 'none'; }
+    if (bar) bar.style.display = 'none';
+    if (launcher) launcher.style.display = 'none';
 }
 
 // =========================================================================
@@ -621,13 +658,32 @@ function atualizarVisibilidadeBotaoQBank() {
     const drawer = document.getElementById('qbankly-card-drawer');
     if (!launcher) return;
 
+    if (!configCarregada) {
+        launcher.style.setProperty('display', 'none', 'important');
+        return;
+    }
+
+    const ocultarLateral = Boolean(configAtual.ocultarTodosFlutuantes || configAtual.ocultarBotoesFlutuantes);
+    if (ocultarLateral) {
+        launcher.style.setProperty('display', 'none', 'important');
+        if (drawer) {
+            drawer.classList.remove('open');
+            drawer.style.setProperty('display', 'none', 'important');
+        }
+        return;
+    }
+
+    if (drawer) {
+        drawer.style.removeProperty('display');
+    }
+
     const estaEmResolucao = isPaginaResolucaoQBank() || isPaginaRelatorioQbankly();
     if (estaEmResolucao) {
         if (!drawer || !drawer.classList.contains('open')) {
-            launcher.style.display = 'flex';
+            launcher.style.setProperty('display', 'flex', 'important');
         }
     } else {
-        launcher.style.display = 'none';
+        launcher.style.setProperty('display', 'none', 'important');
         if (drawer && drawer.classList.contains('open')) {
             drawer.classList.remove('open');
         }
@@ -824,8 +880,45 @@ function validarDadosCompletosQuestao(cardData) {
     };
 }
 
+function removerToastFlutuante() {
+    if (window._qbanklyToastTimer) {
+        clearTimeout(window._qbanklyToastTimer);
+        window._qbanklyToastTimer = null;
+    }
+    const toast = document.getElementById('qbankly-toast');
+    if (toast) toast.remove();
+}
+
+function aplicarVisibilidadeElementosExtensao(forceClearModal = false) {
+    if (configAtual.ocultarTodosFlutuantes || configAtual.ocultarNotificacoes) {
+        removerToastFlutuante();
+        const fb = document.getElementById('drawer-feedback');
+        if (fb) fb.style.display = 'none';
+    }
+    if (configAtual.ocultarTodosFlutuantes || configAtual.ocultarBarraTtsFlutuante) {
+        esconderBarraUI();
+    } else if (typeof filaDeLeitura !== 'undefined' && filaDeLeitura.length > 0) {
+        atualizarBarraUI(typeof isPaused !== 'undefined' && isPaused ? 'pausado' : 'tocando');
+    }
+    if (configAtual.ocultarTodosFlutuantes || configAtual.ocultarDestaquesTts) {
+        if (typeof limparDestaques === 'function') limparDestaques();
+    }
+    if (forceClearModal) {
+        const modal = document.getElementById('qbankly-remote-qr-modal');
+        if (modal) modal.style.display = 'none';
+    }
+    atualizarVisibilidadeBotaoQBank();
+    if (document.getElementById('drawer-status-card') && typeof atualizarStatusCardQuestaoAtual === 'function') {
+        atualizarStatusCardQuestaoAtual();
+    }
+}
+
 // Toast flutuante na tela para informar o usuário imediatamente caso dados estejam incompletos
 function mostrarToastFlutuante(msg, tipo = 'aviso') {
+    if (configAtual.ocultarTodosFlutuantes || configAtual.ocultarNotificacoes) {
+        removerToastFlutuante();
+        return;
+    }
     let toast = document.getElementById('qbankly-toast');
     if (!toast) {
         toast = document.createElement('div');
@@ -1880,11 +1973,17 @@ function criarFlashcardUI() {
 }
 
 function mostrarFeedbackDrawer(texto) {
+    if (configAtual.ocultarTodosFlutuantes || configAtual.ocultarNotificacoes || configAtual.ocultarBotoesFlutuantes) {
+        const fb = document.getElementById('drawer-feedback');
+        if (fb) fb.style.display = 'none';
+        return;
+    }
     const fb = document.getElementById('drawer-feedback');
     if (fb) {
         fb.innerText = texto;
         fb.style.display = 'block';
-        setTimeout(() => { fb.style.display = 'none'; }, 4000);
+        if (window._qbanklyDrawerFbTimer) clearTimeout(window._qbanklyDrawerFbTimer);
+        window._qbanklyDrawerFbTimer = setTimeout(() => { fb.style.display = 'none'; }, 4000);
     }
 }
 
@@ -1979,7 +2078,7 @@ function atualizarStatusCardQuestaoAtual() {
                 </div>
                 ${checklistHtml}
 
-                ${!val.completo ? `
+                ${!val.completo && !configAtual.ocultarTodosFlutuantes && !configAtual.ocultarNotificacoes ? `
                     <div style="margin-bottom: 10px; padding: 8px 10px; background: rgba(239,68,68,0.1); border: 1px solid rgba(239,68,68,0.3); border-radius: 8px; font-size: 10px; color: #fca5a5; line-height: 1.4;">
                         ⚠️ <b>Aviso:</b> Responda a questão ou clique em "Click to Show" para liberar os dados.
                     </div>
@@ -2829,6 +2928,7 @@ if (document.body) {
 
 // --- Beep Sonoro ---
 function playBeep(isActivation) {
+    if (configAtual.ocultarTodosFlutuantes || configAtual.silenciarAvisosSonoros) return;
     try {
         const ctx = new (window.AudioContext || window.webkitAudioContext)();
         const osc = ctx.createOscillator();
@@ -2895,7 +2995,9 @@ async function tocarAtual() {
         } catch (e) {}
 
         if (isPt) {
-            item.node.classList.add('voz-highlight');
+            if (!configAtual.ocultarTodosFlutuantes && !configAtual.ocultarDestaquesTts) {
+                item.node.classList.add('voz-highlight');
+            }
         } else {
             const existingSpans = item.node.querySelectorAll('.palavra-lida');
             existingSpans.forEach(span => {
@@ -2961,6 +3063,7 @@ async function tocarAtual() {
         currentUtterance.onboundary = (event) => {
             if (event.name === 'word') {
                 limparDestaques();
+                if (configAtual.ocultarTodosFlutuantes || configAtual.ocultarDestaquesTts) return;
                 let spanAtual = null;
                 for (let i = currentWordSpans.length - 1; i >= 0; i--) {
                     if (event.charIndex >= currentWordSpans[i].index) { spanAtual = currentWordSpans[i].span; break; }
@@ -2982,6 +3085,7 @@ function iniciarFila(itens) {
 }
 
 async function falarFeedback(texto) {
+    if (configAtual.ocultarTodosFlutuantes || configAtual.silenciarAvisosSonoros) return;
     pararLeitura(); 
     const vozes = await obterVozesAsync();
     const msg = new SpeechSynthesisUtterance(texto);
@@ -4651,6 +4755,14 @@ chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
 
     if (request.type === 'COPY_CURRENT_QUESTION_MD') {
         copiarMarkdownQuestaoAtual();
+        sendResponse({ success: true });
+        return true;
+    }
+
+    if (request.type === 'CLEAR_PAGE_FLOATING_ELEMENTS') {
+        removerToastFlutuante();
+        if (typeof limparDestaques === 'function') limparDestaques();
+        aplicarVisibilidadeElementosExtensao(true);
         sendResponse({ success: true });
         return true;
     }
