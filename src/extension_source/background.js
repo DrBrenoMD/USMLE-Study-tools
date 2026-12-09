@@ -2286,6 +2286,29 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.type === 'REMOTE_PUSH_STATE') {
     (async () => {
       try {
+        const senderTabId = sender && sender.tab && sender.tab.id ? sender.tab.id : null;
+        const senderTabActive = Boolean(sender && sender.tab && sender.tab.active);
+        const now = Date.now();
+
+        // Impede que 2 abas abertas (ex: duas abas do Qbankly ou /history + /test) fiquem alternando o estado no celular!
+        if (senderTabId !== null) {
+          if (senderTabActive || request.force || activeRemoteSourceTabId === null || now - activeRemoteSourceLastPushAt > 8000) {
+            activeRemoteSourceTabId = senderTabId;
+            activeRemoteSourceLastPushAt = now;
+          } else if (activeRemoteSourceTabId !== senderTabId) {
+            // Outra aba de Q-Bank está ativa e sincronizando: ignora o push desta aba em segundo plano
+            sendResponse({
+              success: true,
+              ignoredSecondaryTab: true,
+              mobileConnected: now - mqttMobileLastSeenAt < 35000,
+              commands: []
+            });
+            return;
+          } else {
+            activeRemoteSourceLastPushAt = now;
+          }
+        }
+
         const store = await new Promise((resolve) =>
           chrome.storage.local.get(
             [
@@ -2305,12 +2328,23 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         // 1. Garante conexão WebSocket em tempo real com os brokers MQTT Cloud (funciona 100% na Vercel sem backend)
         ensureDesktopMqttRelay(roomId);
 
-        const now = Date.now();
+        remoteStateSeqCounter += 1;
+        const enrichedQData = request.questionData
+          ? {
+              ...request.questionData,
+              seq: remoteStateSeqCounter,
+              sourceTabId: senderTabId,
+              updatedAt: now
+            }
+          : null;
+
         const snapshot = {
           type: 'STATE_UPDATE',
           roomId,
-          state: request.questionData || null,
-          questionData: request.questionData || null,
+          seq: remoteStateSeqCounter,
+          sourceTabId: senderTabId,
+          state: enrichedQData,
+          questionData: enrichedQData,
           pacerState: request.pacerState || store.pacer_state || null,
           ttsState: request.ttsState || null,
           translatedData: request.translatedData || null,
@@ -2318,7 +2352,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
           updatedAt: now
         };
 
-        publishDesktopStateToMqtt(roomId, snapshot);
+        publishDesktopStateToMqtt(roomId, snapshot, Boolean(request.force));
 
         // Coleta comandos recebidos via MQTT WebSocket
         const allCommands = [...mqttPendingCommands];
@@ -2469,6 +2503,9 @@ let mqttConnections = [];
 let mqttPendingCommands = [];
 let seenMqttCmdIds = new Set();
 let mqttMobileLastSeenAt = 0;
+let activeRemoteSourceTabId = null;
+let activeRemoteSourceLastPushAt = 0;
+let remoteStateSeqCounter = 0;
 let lastMqttSnapshotByRoom = new Map();
 let lastMqttPublishedHashByRoom = new Map();
 let lastMqttPublishedTimeByRoom = new Map();
@@ -2563,10 +2600,12 @@ function handleIncomingMqttMessage(roomId, topic, payloadStr) {
       if (data.role === 'mobile') {
         mqttMobileLastSeenAt = Date.now();
         chrome.storage.local.set({ qbankly_remote_mobile_connected: true });
-        // Re-publica o estado atual imediatamente quando o celular entra na sala
-        const cachedSnap = lastMqttSnapshotByRoom.get(roomId);
-        if (cachedSnap) {
-          publishDesktopStateToMqtt(roomId, cachedSnap, true);
+        // Re-publica apenas quando o celular solicita explicitamente no handshake inicial (evita spam de snapshots antigos a cada 15s)
+        if (data.requestState) {
+          const cachedSnap = lastMqttSnapshotByRoom.get(roomId);
+          if (cachedSnap) {
+            publishDesktopStateToMqtt(roomId, cachedSnap, true);
+          }
         }
       }
       return;
@@ -2615,23 +2654,29 @@ function handleIncomingMqttMessage(roomId, topic, payloadStr) {
         mqttPendingCommands.shift();
       }
 
-      // Despacho instantâneo (0ms) para a aba ativa do Qbankly / UWorld / Amboss
+      // Despacho instantâneo (0ms) APENAS para a aba dona da sessão remota (ou a aba ativa de /test)
       chrome.tabs.query({}, (tabs) => {
-        for (const tab of tabs) {
-          if (tab.id && tab.url && isQBankDomain(tab.url)) {
-            try {
-              chrome.tabs.sendMessage(
-                tab.id,
-                {
-                  type: 'EXECUTE_REMOTE_COMMAND',
-                  commandObj: cmdObj
-                },
-                () => {
-                  const _ = chrome.runtime.lastError;
-                }
-              );
-            } catch (e) {}
-          }
+        const qbankTabs = tabs.filter((tab) => tab.id && tab.url && isQBankDomain(tab.url));
+        const targetTab =
+          qbankTabs.find((t) => t.id === activeRemoteSourceTabId) ||
+          qbankTabs.find((t) => t.active && t.url && t.url.includes('/test')) ||
+          qbankTabs.find((t) => t.url && t.url.includes('/test')) ||
+          qbankTabs.find((t) => t.active) ||
+          qbankTabs[0];
+
+        if (targetTab && targetTab.id) {
+          try {
+            chrome.tabs.sendMessage(
+              targetTab.id,
+              {
+                type: 'EXECUTE_REMOTE_COMMAND',
+                commandObj: cmdObj
+              },
+              () => {
+                const _ = chrome.runtime.lastError;
+              }
+            );
+          } catch (e) {}
         }
       });
     }

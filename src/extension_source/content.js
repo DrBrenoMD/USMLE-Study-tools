@@ -4520,9 +4520,12 @@ function executarComandoRemotoMobile(cmdObj) {
 }
 
 const processedRemoteCommandIds = new Set();
+const remoteTabSessionId = `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
 function sincronizarEstadoComControleRemoto(force = false) {
-    if (!isPaginaResolucaoQBank() && !isPaginaRelatorioQbankly()) return;
+    // Nunca envia estado a partir de páginas /history ou abas sem questão ativa (evita alternância entre 2 abas/telas)
+    if (!isPaginaResolucaoQBank()) return;
+    if (!force && document.visibilityState === 'hidden') return;
     if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.sendMessage) return;
 
     const qMeta = detectarDadosQuestaoQBank();
@@ -4577,8 +4580,15 @@ function sincronizarEstadoComControleRemoto(force = false) {
     const isAnsweredNow = Boolean(cardData.isAnswered || qMeta.phase === 'review');
     const currentQid = String(cardData.qid || qMeta.qId || `Q-${currentQNumberExt}`);
 
+    const hasMeaningfulQuestionContent = Boolean(
+        (stemPlain && stemPlain.length > 15 && !/^Questão #\d+$/i.test(stemPlain)) ||
+        normalizedChoices.length > 0
+    );
+    if (!force && !hasMeaningfulQuestionContent) return;
+
     const remoteQuestionPayload = {
         updatedAt: Date.now(),
+        sourceTabSessionId: remoteTabSessionId,
         siteName,
         url: window.location.href,
         sourceUrl: window.location.href,
@@ -4636,6 +4646,8 @@ function sincronizarEstadoComControleRemoto(force = false) {
         {
             type: 'REMOTE_PUSH_STATE',
             roomId: activeRemoteRoomId,
+            force: Boolean(force),
+            tabSessionId: remoteTabSessionId,
             questionData: remoteQuestionPayload,
             ttsState: ttsState
         },
@@ -4685,12 +4697,12 @@ function sincronizarEstadoComControleRemoto(force = false) {
     );
 }
 
-// Loop contínuo de sincronização com o Controle Remoto Mobile (a cada 950ms)
+// Loop contínuo de sincronização com o Controle Remoto Mobile (apenas na aba de resolução visível)
 setInterval(() => {
-    if (isPaginaResolucaoQBank() || isPaginaRelatorioQbankly()) {
+    if (isPaginaResolucaoQBank() && document.visibilityState === 'visible') {
         sincronizarEstadoComControleRemoto(false);
     }
-}, 950);
+}, 1000);
 
 // --- Cliques Manuais na Tela ---
 document.addEventListener('click', (e) => {

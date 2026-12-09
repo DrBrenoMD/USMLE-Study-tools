@@ -1,4 +1,4 @@
-import { ArrowRight, BookOpen, CalendarDays, LineChart, Activity, Calculator, Chrome, Layers, Database, FileText, Compass, Sparkles } from "lucide-react";
+import { ArrowRight, BookOpen, CalendarDays, LineChart, Activity, Calculator, Chrome, Layers, Database, FileText, Compass, Sparkles, Headphones, Smartphone } from "lucide-react";
 import { Link } from "react-router-dom";
 import { MouseInteractiveBackground } from "../components/MouseInteractiveBackground";
 import { EXTENSION_VERSION } from "../extension_source/extensionFiles";
@@ -9,6 +9,20 @@ const MENU_ITEMS = [
     description: "Espaço unificado sincronizado: Pacer integrado, resolução ao vivo, criação instantânea de flashcards e notas.",
     icon: Compass,
     href: "/desk",
+    active: true,
+  },
+  {
+    title: "Áudio Quiz (.MD) & Corrida",
+    description: "Suba blocos .md, resolva questões por narração EN/PT-BR com tela bloqueada e controle Bluetooth VR-Box.",
+    icon: Headphones,
+    href: "/audio-quiz",
+    active: true,
+  },
+  {
+    title: "Controle Mobile (QR)",
+    description: "Controle o Q-Bank pelo celular em tempo real com leitura bilíngue e seleção de vozes do navegador.",
+    icon: Smartphone,
+    href: "/remote",
     active: true,
   },
   {

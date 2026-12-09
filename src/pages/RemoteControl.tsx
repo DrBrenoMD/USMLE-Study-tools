@@ -36,8 +36,10 @@ import {
   Grid,
   ZoomIn,
   Monitor,
-  Sliders
+  Sliders,
+  Volume1
 } from 'lucide-react';
+import { useBrowserVoices, formatVoiceLabel } from '../hooks/useBrowserVoices';
 
 const PUBLIC_SHARED_APP_URL = 'https://usmle-study-tools.vercel.app';
 
@@ -212,6 +214,9 @@ interface RemotePacerState {
 
 interface RemoteQBankState {
   updatedAt: number;
+  seq?: number;
+  sourceTabId?: number | null;
+  sourceTabSessionId?: string;
   siteName: string;
   url: string;
   questionNumber: number | null;
@@ -300,11 +305,30 @@ export default function RemoteControl() {
   const [translations, setTranslations] = useState<Record<string, TranslatedBundle>>({});
   const [isTranslatingView, setIsTranslatingView] = useState(false);
 
+  // Vozes nativas do navegador (mesmo seletor completo da extensão)
+  const {
+    enVoices,
+    ptVoices,
+    prefs: voicePrefs,
+    updatePrefs: updateVoicePrefs,
+    resolveVoice,
+    testVoice,
+    refreshVoices
+  } = useBrowserVoices();
+
   // Configurações de TTS (Reproduzir no Celular vs no PC)
   const [audioTarget, setAudioTarget] = useState<'phone' | 'pc'>('phone');
   const [ttsLang, setTtsLang] = useState<'en' | 'pt'>('en');
-  const [ttsRate, setTtsRate] = useState<number>(1.15);
+  const ttsRate = voicePrefs.rate;
+  const setTtsRate = (r: number) => updateVoicePrefs({ rate: r });
   const [autoPodcastMode, setAutoPodcastMode] = useState<boolean>(false);
+
+  // Refs anti-alternância para evitar oscilação entre brokers/abas/pacotes antigos
+  const lastAcceptedSeqRef = useRef<number>(0);
+  const lastAcceptedUpdatedAtRef = useRef<number>(0);
+  const lastStateSignatureRef = useRef<string>('');
+  const optimisticLockUntilRef = useRef<number>(0);
+  const preferredTabSessionRef = useRef<string>('');
 
   // Estado do TTS Local do Celular (window.speechSynthesis)
   const [phoneTtsPlaying, setPhoneTtsPlaying] = useState(false);
@@ -357,8 +381,9 @@ export default function RemoteControl() {
       triggerHaptic(20);
       if (feedbackLabel) showToast(feedbackLabel);
 
-      // Atualização otimista imediata na UI do celular (0ms de resposta visual)
+      // Atualização otimista imediata na UI do celular (0ms de resposta visual) com breve trava contra pacotes pré-clique
       if (type === 'SELECT_CHOICE' && payload.letter) {
+        optimisticLockUntilRef.current = Date.now() + 900;
         setQState((prev) => {
           if (!prev) return prev;
           return {
@@ -371,6 +396,7 @@ export default function RemoteControl() {
           };
         });
       } else if (type === 'STRIKE_CHOICE' && payload.letter) {
+        optimisticLockUntilRef.current = Date.now() + 900;
         setQState((prev) => {
           if (!prev) return prev;
           return {
@@ -380,6 +406,9 @@ export default function RemoteControl() {
             )
           };
         });
+      } else if (type === 'NEXT' || type === 'PREV' || type === 'JUMP_TO_QUESTION' || type === 'REQUEST_SYNC') {
+        lastAcceptedSeqRef.current = 0;
+        lastStateSignatureRef.current = '';
       }
 
       const cmdId = `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -426,8 +455,19 @@ export default function RemoteControl() {
     if (!roomId) return;
 
     let isMounted = true;
-    const activeSockets: WebSocket[] = [];
+    lastAcceptedSeqRef.current = 0;
+    lastAcceptedUpdatedAtRef.current = 0;
+    lastStateSignatureRef.current = '';
+    preferredTabSessionRef.current = '';
+
+    const socketsByBroker = new Map<string, WebSocket>();
     const timers: any[] = [];
+
+    const syncSocketList = () => {
+      mqttSocketsRef.current = Array.from(socketsByBroker.values()).filter(
+        (s) => s && s.readyState === WebSocket.OPEN
+      );
+    };
 
     const stateTopic = `usmle-qbankly-v3/room/${roomId}/state`;
     const presenceTopic = `usmle-qbankly-v3/room/${roomId}/presence`;
@@ -435,16 +475,83 @@ export default function RemoteControl() {
 
     const applyIncomingState = (rawState: any) => {
       if (!isMounted || !rawState) return;
-      const qData = rawState.state || rawState.questionData || (rawState.stemText !== undefined ? rawState : null);
-      if (qData) {
-        setQState((prev) => {
-          if (prev && prev.updatedAt && qData.updatedAt && qData.updatedAt < prev.updatedAt) {
-            return prev;
-          }
-          return qData;
-        });
-        setDesktopOnline(true);
+      const qData: RemoteQBankState | null =
+        rawState.state || rawState.questionData || (rawState.stemText !== undefined ? rawState : null);
+      if (!qData) return;
+
+      const incomingUpdatedAt = Number(rawState.updatedAt || qData.updatedAt || 0);
+      const incomingSeq = Number(rawState.seq || qData.seq || 0);
+      const incomingTabKey = String(
+        rawState.sourceTabId || qData.sourceTabId || qData.sourceTabSessionId || ''
+      );
+
+      // Ignora pacotes vazios/placeholder (ex: aba /history ou tela carregando) se já temos uma questão válida
+      const hasRealContent = Boolean(
+        (qData.stemText && qData.stemText.trim().length > 15 && !/^Questão #\d+$/i.test(qData.stemText.trim())) ||
+        (Array.isArray(qData.choices) && qData.choices.length > 0)
+      );
+
+      // Rejeita pacotes mais antigos que o último aceito (elimina ping-pong entre os 2 brokers MQTT ou polling local)
+      if (incomingUpdatedAt > 0 && lastAcceptedUpdatedAtRef.current > 0) {
+        if (incomingUpdatedAt < lastAcceptedUpdatedAtRef.current - 400) {
+          return;
+        }
       }
+      if (
+        incomingSeq > 0 &&
+        lastAcceptedSeqRef.current > 0 &&
+        (!preferredTabSessionRef.current || preferredTabSessionRef.current === incomingTabKey) &&
+        incomingSeq < lastAcceptedSeqRef.current
+      ) {
+        return;
+      }
+
+      const contentSig = JSON.stringify({
+        qid: qData.externalId,
+        qNum: qData.questionNumber,
+        phase: qData.phase,
+        ans: qData.isAnswered,
+        sel: qData.selectedChoice,
+        cor: qData.correctChoice,
+        stemLen: (qData.stemText || '').length,
+        stemHead: (qData.stemText || '').slice(0, 48),
+        expLen: (qData.explanationText || '').length,
+        choicesSig: (qData.choices || []).map((c) => `${c.letter}:${c.isSelected ? 1 : 0}:${c.isCorrect ? 1 : 0}:${c.isStruck ? 1 : 0}`).join('|'),
+        tts: qData.tts ? `${qData.tts.isPlaying}:${qData.tts.isPaused}:${qData.tts.currentPhraseIdx}` : '',
+        pacerSec: qData.pacer ? Math.floor(qData.pacer.elapsedCurrentQuestionSec || 0) : -1
+      });
+
+      if (contentSig === lastStateSignatureRef.current) {
+        setDesktopOnline(true);
+        return;
+      }
+
+      setQState((prev) => {
+        if (prev && !hasRealContent && ((prev.stemText && prev.stemText.length > 15) || (prev.choices && prev.choices.length > 0))) {
+          return prev;
+        }
+
+        // Durante os 900ms após clique otimista, não deixa um snapshot atrasado reverter a alternativa clicada
+        if (prev && Date.now() < optimisticLockUntilRef.current && prev.externalId === qData.externalId && !qData.isAnswered) {
+          return {
+            ...qData,
+            selectedChoice: prev.selectedChoice,
+            choices: (qData.choices || []).map((c) => {
+              const prevChoice = (prev.choices || []).find((pc) => pc.letter === c.letter);
+              return prevChoice
+                ? { ...c, isSelected: prevChoice.isSelected, isStruck: prevChoice.isStruck }
+                : c;
+            })
+          };
+        }
+
+        lastStateSignatureRef.current = contentSig;
+        if (incomingUpdatedAt > 0) lastAcceptedUpdatedAtRef.current = incomingUpdatedAt;
+        if (incomingSeq > 0) lastAcceptedSeqRef.current = incomingSeq;
+        if (incomingTabKey) preferredTabSessionRef.current = incomingTabKey;
+        return qData;
+      });
+      setDesktopOnline(true);
     };
 
     // Conecta aos brokers MQTT-over-WSS em paralelo para latência zero e redundância
@@ -459,25 +566,25 @@ export default function RemoteControl() {
         try {
           ws = new WebSocket(brokerUrl, 'mqtt');
           ws.binaryType = 'arraybuffer';
-          activeSockets.push(ws);
-          mqttSocketsRef.current = activeSockets;
+          socketsByBroker.set(brokerUrl, ws);
 
           ws.onopen = () => {
             if (!isMounted || !ws) return;
+            syncSocketList();
             const clientId = `qbk_mob_${roomId}_${Math.random().toString(36).slice(2, 8)}`;
             ws.send(buildMqttConnectPacket(clientId));
 
             const initTimer = setTimeout(() => {
               if (!isMounted || !ws || ws.readyState !== WebSocket.OPEN) return;
-              // 1. Inscreve no tópico de estado da questão (recebe mensagem retida imediatamente!)
+              // 1. Inscreve no tópico de estado da questão (recebe mensagem retida imediatamente)
               ws.send(buildMqttSubscribePacket(1, stateTopic));
 
-              // 2. Anuncia presença mobile online para a extensão no PC
+              // 2. Anuncia presença mobile online (pede estado apenas no handshake inicial)
               ws.send(
                 buildMqttPublishPacket(
                   presenceTopic,
-                  JSON.stringify({ role: 'mobile', roomId, connected: true, ts: Date.now() }),
-                  true
+                  JSON.stringify({ role: 'mobile', roomId, connected: true, requestState: true, ts: Date.now() }),
+                  false
                 )
               );
 
@@ -505,8 +612,8 @@ export default function RemoteControl() {
                   ws.send(
                     buildMqttPublishPacket(
                       presenceTopic,
-                      JSON.stringify({ role: 'mobile', roomId, connected: true, ts: Date.now() }),
-                      true
+                      JSON.stringify({ role: 'mobile', roomId, connected: true, requestState: false, ts: Date.now() }),
+                      false
                     )
                   );
                 } catch (_) {}
@@ -530,6 +637,10 @@ export default function RemoteControl() {
 
           ws.onclose = () => {
             if (pingInterval) clearInterval(pingInterval);
+            if (socketsByBroker.get(brokerUrl) === ws) {
+              socketsByBroker.delete(brokerUrl);
+              syncSocketList();
+            }
             if (isMounted) {
               reconnectTimeout = setTimeout(connectBroker, 2500);
             }
@@ -546,12 +657,15 @@ export default function RemoteControl() {
       connectBroker();
     });
 
-    // Fallback local (apenas se estiver rodando localmente com Express)
+    // Fallback local (apenas se estiver rodando localmente com Express e MQTT ainda não conectou)
     const isLocalOrPreview =
       window.location.hostname === 'localhost' || window.location.hostname.includes('.run.app');
     let pollInterval: any = null;
     if (isLocalOrPreview) {
       pollInterval = setInterval(async () => {
+        if (mqttSocketsRef.current.length > 0 && lastAcceptedUpdatedAtRef.current > Date.now() - 6000) {
+          return;
+        }
         try {
           const resp = await fetch(`/api/remote/state/${encodeURIComponent(roomId)}?role=mobile`);
           if (!resp.ok || !isMounted) return;
@@ -562,18 +676,19 @@ export default function RemoteControl() {
             applyIncomingState(data);
           }
         } catch (_) {}
-      }, 1800);
+      }, 2200);
     }
 
     return () => {
       isMounted = false;
       timers.forEach((t) => clearTimeout(t));
       if (pollInterval) clearInterval(pollInterval);
-      activeSockets.forEach((s) => {
+      socketsByBroker.forEach((s) => {
         try {
           s.close();
         } catch (_) {}
       });
+      socketsByBroker.clear();
       mqttSocketsRef.current = [];
     };
   }, [roomId]);
@@ -676,19 +791,10 @@ export default function RemoteControl() {
         const u = new SpeechSynthesisUtterance(phrases[index]);
         u.lang = lang === 'pt' ? 'pt-BR' : 'en-US';
         u.rate = rate;
+        u.pitch = voicePrefs.pitch;
 
-        const voices = window.speechSynthesis.getVoices();
-        if (lang === 'pt') {
-          const ptVoice =
-            voices.find((v) => /pt[-_]?BR/i.test(v.lang) && /(Natural|Google|Luciana|Francisca|Antonio)/i.test(v.name)) ||
-            voices.find((v) => /pt/i.test(v.lang));
-          if (ptVoice) u.voice = ptVoice;
-        } else {
-          const enVoice =
-            voices.find((v) => /en[-_]?US/i.test(v.lang) && /(Natural|Google|Samantha|Aria|Guy|Jenny)/i.test(v.name)) ||
-            voices.find((v) => /en/i.test(v.lang));
-          if (enVoice) u.voice = enVoice;
-        }
+        const chosenVoice = resolveVoice(lang);
+        if (chosenVoice) u.voice = chosenVoice;
 
         u.onend = () => {
           if (!phoneTtsActiveRef.current) return;
@@ -711,7 +817,7 @@ export default function RemoteControl() {
         stopPhoneTts();
       }
     },
-    [stopPhoneTts]
+    [stopPhoneTts, resolveVoice, voicePrefs.pitch]
   );
 
   // Acionar TTS (No Celular ou No Computador) em Inglês ou Português
@@ -2073,9 +2179,83 @@ export default function RemoteControl() {
                   </div>
                 </div>
 
-                {/* Velocidade de Leitura + Frase Atual */}
-                <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3.5 space-y-3">
-                  <div className="flex items-center justify-between">
+                {/* Seletor de Vozes do Navegador (EN & PT-BR) + Velocidade + Frase Atual */}
+                <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+                    <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                      <Volume1 className="w-4 h-4 text-blue-400" />
+                      <span>Vozes do Navegador (Escolha vozes Neurais / Google / Microsoft)</span>
+                    </span>
+                    <div className="flex items-center gap-3">
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={voicePrefs.showAllVoices}
+                          onChange={(e) => updateVoicePrefs({ showAllVoices: e.target.checked })}
+                          className="rounded border-slate-700"
+                        />
+                        <span>Mostrar todas</span>
+                      </label>
+                      <button
+                        onClick={refreshVoices}
+                        className="text-[11px] text-blue-400 hover:text-blue-300 font-semibold cursor-pointer"
+                      >
+                        Atualizar lista
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-[11px] font-semibold text-blue-300">Voz em Inglês (Original)</label>
+                        <button
+                          onClick={() => testVoice('en')}
+                          className="text-[11px] font-bold text-blue-400 hover:text-blue-300 cursor-pointer"
+                        >
+                          Testar EN
+                        </button>
+                      </div>
+                      <select
+                        value={voicePrefs.enVoiceURI}
+                        onChange={(e) => updateVoicePrefs({ enVoiceURI: e.target.value })}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-blue-500"
+                      >
+                        <option value="">Automática (Melhor voz EN disponível)</option>
+                        {enVoices.map((v) => (
+                          <option key={`${v.voiceURI}_${v.name}`} value={v.voiceURI}>
+                            {formatVoiceLabel(v)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-[11px] font-semibold text-emerald-300">Voz em Português (PT-BR)</label>
+                        <button
+                          onClick={() => testVoice('pt')}
+                          className="text-[11px] font-bold text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                        >
+                          Testar PT
+                        </button>
+                      </div>
+                      <select
+                        value={voicePrefs.ptVoiceURI}
+                        onChange={(e) => updateVoicePrefs({ ptVoiceURI: e.target.value })}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
+                      >
+                        <option value="">Automática (Melhor voz PT-BR disponível)</option>
+                        {ptVoices.map((v) => (
+                          <option key={`${v.voiceURI}_${v.name}`} value={v.voiceURI}>
+                            {formatVoiceLabel(v)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <span className="text-xs font-bold text-slate-400 flex items-center gap-1.5">
                       <Sliders className="w-3.5 h-3.5 text-blue-400" />
                       <span>Velocidade da Voz:</span>
