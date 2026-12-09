@@ -45,6 +45,11 @@ function getCleanAppOrigin(candidateUrl, allowLocalhost = true) {
 }
 
 // Limpa imediatamente qualquer URL do Qbankly ou container virtual do AI Studio que tenha sido salva como URL do QR Code
+// Também limpa o cache legado (sem namespace) que podia misturar internalQuestionId com qid/title entre questões diferentes.
+const QUESTION_CACHE_STORAGE_KEY = 'qbankly_api_question_cache_v2';
+
+chrome.storage.local.remove(['qbankly_api_question_cache']);
+
 chrome.storage.local.get(['last_connected_app_url', 'qbankly_remote_app_origin'], (store) => {
   const fix = {};
   if (store.last_connected_app_url && isQBankDomain(store.last_connected_app_url)) {
@@ -61,6 +66,94 @@ chrome.storage.local.get(['last_connected_app_url', 'qbankly_remote_app_origin']
     chrome.storage.local.set(fix);
   }
 });
+
+// Fila de serialização para evitar race conditions em leituras/escritas simultâneas no chrome.storage.local
+let __storageOpQueue = Promise.resolve();
+function enqueueStorageOp(taskFn) {
+  const next = __storageOpQueue.then(taskFn, taskFn);
+  __storageOpQueue = next.catch(() => {});
+  return next;
+}
+
+function isRealQuestionId(val) {
+  if (val === undefined || val === null) return false;
+  const s = String(val).trim();
+  return Boolean(s && !s.startsWith('Q-') && s !== 'null' && s !== 'undefined' && s !== '0');
+}
+
+function areSameQuestion(q1, q2) {
+  if (!q1 || !q2) return false;
+  const int1 = isRealQuestionId(q1.internalQuestionId) ? String(q1.internalQuestionId).trim() : '';
+  const int2 = isRealQuestionId(q2.internalQuestionId) ? String(q2.internalQuestionId).trim() : '';
+  const qid1 = isRealQuestionId(q1.qid) ? String(q1.qid).trim() : '';
+  const qid2 = isRealQuestionId(q2.qid) ? String(q2.qid).trim() : '';
+
+  // Se ambos possuem internalQuestionId real e diferem -> questões DISTINTAS (nunca mesclar!)
+  if (int1 && int2 && int1 !== int2) return false;
+
+  // Se ambos possuem título/QID explícito real e diferem -> questões DISTINTAS (nunca mesclar!)
+  const hasTitle1 = Boolean(q1.hasExplicitTitle && qid1);
+  const hasTitle2 = Boolean(q2.hasExplicitTitle && qid2);
+  if (hasTitle1 && hasTitle2 && qid1 !== qid2) return false;
+
+  // Coincidência estrita dentro do mesmo namespace
+  if (int1 && int2 && int1 === int2) return true;
+  if (hasTitle1 && hasTitle2 && qid1 === qid2) return true;
+
+  // Fallback seguro quando apenas um dos lados tem flag hasExplicitTitle (ex: DOM qid vs API qid)
+  if (!int1 || !int2) {
+    if (qid1 && qid2 && qid1 === qid2) return true;
+  }
+  return false;
+}
+
+function findInQuestionCache(cache, targetQ) {
+  if (!cache || !targetQ) return null;
+  const intKey = isRealQuestionId(targetQ.internalQuestionId)
+    ? `int:${String(targetQ.internalQuestionId).trim()}`
+    : '';
+  const qidKey =
+    targetQ.hasExplicitTitle !== false && isRealQuestionId(targetQ.qid)
+      ? `qid:${String(targetQ.qid).trim()}`
+      : '';
+
+  if (intKey && cache[intKey] && areSameQuestion(cache[intKey], targetQ)) {
+    return cache[intKey];
+  }
+  if (qidKey && cache[qidKey] && areSameQuestion(cache[qidKey], targetQ)) {
+    return cache[qidKey];
+  }
+  return null;
+}
+
+function saveInQuestionCache(cache, q) {
+  if (!cache || !q) return;
+  const stamped = { ...q, cachedAt: Date.now() };
+  if (isRealQuestionId(q.internalQuestionId)) {
+    cache[`int:${String(q.internalQuestionId).trim()}`] = stamped;
+  }
+  // Só salva no namespace qid: se o qid for de fato um título/QID real (e não fallback do internalQuestionId)
+  if (q.hasExplicitTitle && isRealQuestionId(q.qid)) {
+    cache[`qid:${String(q.qid).trim()}`] = stamped;
+  }
+
+  // Limita tamanho do cache para evitar estourar cota do chrome.storage.local
+  const keys = Object.keys(cache);
+  if (keys.length > 400) {
+    keys
+      .sort((a, b) => (cache[a]?.cachedAt || 0) - (cache[b]?.cachedAt || 0))
+      .slice(0, keys.length - 300)
+      .forEach((oldKey) => {
+        delete cache[oldKey];
+      });
+  }
+}
+
+function extractQuestionIdFromUrl(sourceUrl) {
+  if (!sourceUrl || typeof sourceUrl !== 'string') return null;
+  const m = sourceUrl.match(/\/questions\/(\d+)(?:\/content|\/|\?|$)/i);
+  return m && m[1] ? Number(m[1]) : null;
+}
 
 function extractTestIdFromAnyUrl(sourceUrl) {
   if (!sourceUrl || typeof sourceUrl !== 'string') return null;
@@ -330,37 +423,46 @@ function htmlToCleanMarkdown(html, detectedImagesOut = []) {
 }
 
 // --- Normalizador Universal de Questão da API do Qbankly ---
-function normalizeQbanklyQuestion(contentJson, userAnswerEntry = null, testMeta = null, indexNumber = 1) {
+function normalizeQbanklyQuestion(rawContentJson, userAnswerEntry = null, testMeta = null, indexNumber = 1, sourceTag = 'qbankly-api') {
+  const contentJson =
+    rawContentJson &&
+    rawContentJson.data &&
+    typeof rawContentJson.data === 'object' &&
+    !Array.isArray(rawContentJson.data)
+      ? rawContentJson.data
+      : rawContentJson || {};
+
   const qObj = (userAnswerEntry && userAnswerEntry.question) || contentJson.questionObj || {};
-  const rawQid =
-    contentJson.title ||
-    qObj.title ||
-    contentJson.questionId ||
-    contentJson.id ||
-    (userAnswerEntry && userAnswerEntry.questionId) ||
-    qObj.id ||
-    `Q-${indexNumber}`;
+  const explicitTitle =
+    contentJson.title !== undefined && contentJson.title !== null && String(contentJson.title).trim() !== ''
+      ? String(contentJson.title).trim()
+      : qObj.title !== undefined && qObj.title !== null && String(qObj.title).trim() !== ''
+      ? String(qObj.title).trim()
+      : '';
+  const hasExplicitTitle = Boolean(explicitTitle);
 
   const internalQuestionId =
     contentJson.questionId ||
     (userAnswerEntry && userAnswerEntry.questionId) ||
-    contentJson.id ||
     qObj.id ||
-    rawQid;
+    contentJson.id ||
+    (explicitTitle || `Q-${indexNumber}`);
+
+  const rawQid = explicitTitle || internalQuestionId || `Q-${indexNumber}`;
 
   const qidStr = String(rawQid).trim();
   const corrans = Number(
-    contentJson.corrans !== undefined
+    contentJson.corrans !== undefined && contentJson.corrans !== null
       ? contentJson.corrans
-      : qObj.corrans !== undefined
+      : qObj.corrans !== undefined && qObj.corrans !== null
       ? qObj.corrans
       : 0
   );
 
   const selectedAnswerId = Number(
-    userAnswerEntry && userAnswerEntry.selectedAnswerId !== undefined
+    userAnswerEntry && userAnswerEntry.selectedAnswerId !== undefined && userAnswerEntry.selectedAnswerId !== null
       ? userAnswerEntry.selectedAnswerId
-      : contentJson.selectedAnswerId !== undefined
+      : contentJson.selectedAnswerId !== undefined && contentJson.selectedAnswerId !== null
       ? contentJson.selectedAnswerId
       : 0
   );
@@ -389,36 +491,52 @@ function normalizeQbanklyQuestion(contentJson, userAnswerEntry = null, testMeta 
   );
 
   const correctPercentage =
-    contentJson.correctPercentage !== undefined
+    contentJson.correctPercentage !== undefined && contentJson.correctPercentage !== null
       ? contentJson.correctPercentage
-      : qObj.correctPercentage !== undefined
+      : qObj.correctPercentage !== undefined && qObj.correctPercentage !== null
       ? qObj.correctPercentage
       : null;
 
   // REGRA CRÍTICA: Ordenar answers por answerid crescente e mapear 1=A, 2=B, 3=C, 4=D, 5=E, 6=F...
   const rawAnswers = Array.isArray(contentJson.answers) ? [...contentJson.answers] : [];
-  rawAnswers.sort((a, b) => Number(a.answerid || a.id || 0) - Number(b.answerid || b.id || 0));
+  const getAnsOrder = (a) => Number(a?.answerid ?? a?.answerId ?? a?.id ?? 0);
+  rawAnswers.sort((a, b) => getAnsOrder(a) - getAnsOrder(b));
+
+  const corrMatchesAnsNum = corrans > 0 && rawAnswers.some((a) => Number(a?.answerid ?? a?.answerId ?? 0) === corrans);
+  const selMatchesAnsNum =
+    selectedAnswerId > 0 && rawAnswers.some((a) => Number(a?.answerid ?? a?.answerId ?? 0) === selectedAnswerId);
 
   let correctLetter = '';
   let selectedLetter = '';
 
   const structuredAlternatives = rawAnswers.map((ans, idx) => {
-    const ansNum = Number(ans.answerid || idx + 1);
+    const ansNum = Number(ans.answerid ?? ans.answerId ?? idx + 1);
     const letter = String.fromCharCode(64 + (ansNum >= 1 && ansNum <= 26 ? ansNum : idx + 1));
-    const isCorr = corrans > 0 && ansNum === corrans;
-    const isSel = selectedAnswerId > 0 && ansNum === selectedAnswerId;
+    const isCorr =
+      corrans > 0 &&
+      (corrMatchesAnsNum
+        ? ansNum === corrans
+        : ans.id !== undefined && Number(ans.id) === corrans);
+    const isSel =
+      selectedAnswerId > 0 &&
+      (selMatchesAnsNum
+        ? ansNum === selectedAnswerId
+        : ans.id !== undefined && Number(ans.id) === selectedAnswerId);
 
     if (isCorr) correctLetter = letter;
     if (isSel) selectedLetter = letter;
 
-    const cleanText = stripTagsInline(ans.answertext || ans.text || '');
+    const cleanText = stripTagsInline(ans.answertext || ans.answerText || ans.text || '');
     const pct =
       ans.correctpercentage !== undefined && ans.correctpercentage !== null
         ? Number(ans.correctpercentage)
+        : ans.correctPercentage !== undefined && ans.correctPercentage !== null
+        ? Number(ans.correctPercentage)
         : null;
 
     return {
       id: `alt-${ansNum}`,
+      rawAnswerDbId: ans.id !== undefined ? Number(ans.id) : undefined,
       answerid: ansNum,
       letter: letter,
       text: cleanText,
@@ -447,7 +565,7 @@ function normalizeQbanklyQuestion(contentJson, userAnswerEntry = null, testMeta 
   } else if (typeof contentJson.isCorrect === 'boolean') {
     isCorrect = contentJson.isCorrect;
   } else if (corrans > 0 && selectedAnswerId > 0) {
-    isCorrect = corrans === selectedAnswerId;
+    isCorrect = correctLetter && selectedLetter ? correctLetter === selectedLetter : corrans === selectedAnswerId;
   }
 
   // Detecção de Imagens (medianame, othermedias e tags <img> no HTML)
@@ -510,56 +628,18 @@ function normalizeQbanklyQuestion(contentJson, userAnswerEntry = null, testMeta 
     .map((a) => `${a.letter}. ${a.text}`)
     .join('\n');
 
-  // Gera bloco Markdown individual formatado para exportação / IA
-  const mdLines = [];
-  mdLines.push(`## Questão ${indexNumber} (QID: ${qidStr})`);
-  mdLines.push(`- **Disciplina (Subject):** ${subjectName}`);
-  mdLines.push(`- **Sistema (System):** ${systemName}`);
-  if (isAnswered) {
-    mdLines.push(
-      `- **Status:** ${isCorrect ? '✅ CORRETA' : '❌ INCORRETA'} | **Sua Resposta:** ${selectedLetter || 'N/A'} | **Gabarito:** ${correctLetter || 'N/A'} | **Tempo:** ${answerSeconds}s${correctPercentage !== null ? ` | **Acertos Globais:** ${correctPercentage}%` : ''}`
-    );
-  } else if (correctLetter) {
-    mdLines.push(`- **Gabarito:** ${correctLetter}`);
-  }
-  if (detectedImages.length > 0) {
-    mdLines.push(`- **🖼️ Mídia Detectada (${detectedImages.length}):** ${detectedImages.join(' , ')}`);
-  }
-  mdLines.push('');
-  mdLines.push('### Enunciado');
-  mdLines.push(stemMarkdown || '(Enunciado não carregado)');
-  mdLines.push('');
-  mdLines.push('### Alternativas');
-  for (const alt of structuredAlternatives) {
-    const tags = [];
-    if (alt.isCorrect) tags.push('**[CORRETA]**');
-    if (alt.isSelected) tags.push('**[SUA RESPOSTA]**');
-    const pctStr = alt.correctPercentage !== null ? ` *(${alt.correctPercentage}%)*` : '';
-    mdLines.push(`- **${alt.letter})** ${alt.text}${pctStr} ${tags.join(' ')}`.trim());
-  }
-  mdLines.push('');
-  mdLines.push('### Explicação Oficial');
-  mdLines.push(explanationMarkdown || '(Explicação não carregada)');
+  const hasFullApiContent = Boolean(
+    rawStemHtml && rawStemHtml.trim().length > 10 && structuredAlternatives.length > 0
+  );
 
-  if (validNotes.length > 0) {
-    mdLines.push('');
-    mdLines.push('### Minhas Anotações no Qbankly');
-    for (const note of validNotes) {
-      if (note.highlightedText) {
-        mdLines.push(`> *"${note.highlightedText}"*`);
-      }
-      mdLines.push(`- **Nota:** ${note.comment}`);
-    }
-  }
-
-  const fullMarkdown = mdLines.join('\n');
-
-  return {
+  const normalizedObj = {
     questionId: qidStr,
     qid: qidStr,
+    hasExplicitTitle: hasExplicitTitle,
     internalQuestionId: internalQuestionId,
     title: qidStr,
     questionNumber: indexNumber,
+    source: hasFullApiContent ? sourceTag : sourceTag === 'qbankly-history-summary' ? 'qbankly-history-summary' : 'qbankly-api-partial',
     subject: subjectName,
     subjective: subjectName,
     system: systemName,
@@ -584,8 +664,13 @@ function normalizeQbanklyQuestion(contentJson, userAnswerEntry = null, testMeta 
     questionImages: detectedImages,
     images: detectedImages,
     notes: validNotes,
-    markdown: fullMarkdown,
-    hasFullContent: Boolean(rawStemHtml || rawExpHtml || structuredAlternatives.length > 0),
+    markdown: '',
+    hasFullContent: Boolean(
+      rawStemHtml &&
+        rawStemHtml.trim().length > 10 &&
+        (rawExpHtml && rawExpHtml.trim().length > 10) &&
+        structuredAlternatives.length > 0
+    ),
     testId: testMeta ? testMeta.id : contentJson.testId || null,
     testMode: testMeta ? testMeta.mode : null,
     completedAt: testMeta ? testMeta.completedAt : null,
@@ -597,6 +682,66 @@ function normalizeQbanklyQuestion(contentJson, userAnswerEntry = null, testMeta 
       `system:${systemName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
       'qbankly-api'
     ]
+  };
+
+  buildQuestionMarkdownFromData(normalizedObj, indexNumber);
+  return normalizedObj;
+}
+
+// Construtor compartilhado do relatório de simulado (/api/v2/history/{testId})
+function buildHistorySummaryFromApiData(rawData, fallbackTestId = '') {
+  const data =
+    rawData && rawData.data && typeof rawData.data === 'object' && !Array.isArray(rawData.data)
+      ? rawData.data
+      : rawData || {};
+  const questionIds = Array.isArray(data.questionIds) ? data.questionIds : [];
+  const userAnswers = Array.isArray(data.userAnswers) ? data.userAnswers : [];
+
+  const uaMap = new Map();
+  userAnswers.forEach((ua) => {
+    if (!ua) return;
+    const uaQid = ua.questionId !== undefined ? ua.questionId : ua.question && ua.question.id;
+    if (uaQid !== undefined && uaQid !== null) {
+      uaMap.set(Number(uaQid), ua);
+    }
+  });
+
+  const orderedList =
+    questionIds.length > 0
+      ? questionIds.map((qIdEntry, idx) => {
+          const qIdNum = Number(
+            typeof qIdEntry === 'object' && qIdEntry !== null
+              ? qIdEntry.questionId ?? qIdEntry.id
+              : qIdEntry
+          );
+          const ua = uaMap.get(qIdNum) || { questionId: qIdNum };
+          return normalizeQbanklyQuestion(
+            { questionId: qIdNum, testId: data.id || fallbackTestId },
+            ua,
+            data,
+            idx + 1,
+            'qbankly-history-summary'
+          );
+        })
+      : userAnswers.map((ua, idx) => {
+          const qIdNum = Number(ua.questionId ?? (ua.question && ua.question.id));
+          return normalizeQbanklyQuestion(
+            { questionId: qIdNum, testId: data.id || fallbackTestId },
+            ua,
+            data,
+            idx + 1,
+            'qbankly-history-summary'
+          );
+        });
+
+  return {
+    id: data.id || fallbackTestId,
+    mode: data.mode || 'TUTOR',
+    score: data.score,
+    completedAt: data.completedAt,
+    qbankName: (data.qbank && data.qbank.name) || 'Qbankly Step 2 CK',
+    totalQuestions: orderedList.length,
+    questions: orderedList
   };
 }
 
@@ -625,11 +770,18 @@ function buildQuestionMarkdownFromData(q, overrideIndex = null) {
       ? htmlToCleanMarkdown(q.educationalObjective, detectedImages)
       : '';
 
-  const alts = Array.isArray(q.alternatives)
-    ? q.alternatives
+  const rawAlts = Array.isArray(q.alternatives)
+    ? [...q.alternatives]
     : Array.isArray(q.choices)
-    ? q.choices
+    ? [...q.choices]
     : [];
+  const alts = rawAlts
+    .filter(Boolean)
+    .sort((a, b) => {
+      const numA = Number(a.answerid || (a.letter ? String(a.letter).toUpperCase().charCodeAt(0) - 64 : 99));
+      const numB = Number(b.answerid || (b.letter ? String(b.letter).toUpperCase().charCodeAt(0) - 64 : 99));
+      return numA - numB;
+    });
 
   const correctLetter =
     q.correctChoice ||
@@ -748,31 +900,69 @@ function mergeQuestionObjects(existingQ, incomingQ) {
   if (!existingQ) return incomingQ;
   if (!incomingQ) return existingQ;
 
+  // GUARDA DE IDENTIDADE ESTRITA: Jamais mescla objetos de questões diferentes!
+  if (!areSameQuestion(existingQ, incomingQ)) {
+    return incomingQ;
+  }
+
+  const isExistingApi =
+    existingQ.source === 'qbankly-api-content' || existingQ.source === 'qbankly-api';
+  const isIncomingApi =
+    incomingQ.source === 'qbankly-api-content' || incomingQ.source === 'qbankly-api';
+
   const merged = { ...existingQ, ...incomingQ };
 
-  // Preserva o enunciado mais completo
+  // Preserva internalQuestionId e título/QID explícito verdadeiros (evita que POST /answer sem title sobrescreva o QID)
+  if (isRealQuestionId(existingQ.internalQuestionId) && !isRealQuestionId(incomingQ.internalQuestionId)) {
+    merged.internalQuestionId = existingQ.internalQuestionId;
+  }
+  if (existingQ.hasExplicitTitle && !incomingQ.hasExplicitTitle && isRealQuestionId(existingQ.qid)) {
+    merged.qid = existingQ.qid;
+    merged.questionId = existingQ.qid;
+    merged.title = existingQ.title || existingQ.qid;
+    merged.hasExplicitTitle = true;
+  }
+
+  const isValidStem = (s) =>
+    Boolean(
+      s &&
+        String(s).trim().length > 15 &&
+        !String(s).startsWith('Questão #') &&
+        !String(s).includes('não identificado') &&
+        String(s) !== 'Question text not found.'
+    );
+  const isValidExp = (s) =>
+    Boolean(s && String(s).trim().length > 15 && String(s) !== 'Explanation not found.');
+
+  // Enunciado coerente: API oficial sempre tem prioridade sobre DOM
   const exStem = existingQ.questionStem || existingQ.stemMarkdown || '';
   const inStem = incomingQ.questionStem || incomingQ.stemMarkdown || '';
-  if (
-    exStem.length > inStem.length &&
-    (!inStem || inStem.startsWith('Questão #') || inStem.includes('não identificado'))
-  ) {
+  if (isIncomingApi && isValidStem(inStem)) {
+    merged.questionStem = incomingQ.questionStem;
+    merged.stemMarkdown = incomingQ.stemMarkdown;
+  } else if (isExistingApi && isValidStem(exStem)) {
+    merged.questionStem = existingQ.questionStem;
+    merged.stemMarkdown = existingQ.stemMarkdown;
+  } else if (!isValidStem(inStem) && isValidStem(exStem)) {
     merged.questionStem = existingQ.questionStem;
     merged.stemMarkdown = existingQ.stemMarkdown;
   }
 
-  // Preserva a explicação mais completa
+  // Explicação coerente: API oficial sempre tem prioridade sobre DOM
   const exExp = existingQ.explanation || existingQ.explanationMarkdown || '';
   const inExp = incomingQ.explanation || incomingQ.explanationMarkdown || '';
-  if (
-    exExp.length > inExp.length &&
-    (!inExp || inExp === 'Explanation not found.' || inExp.length < 20)
-  ) {
+  if (isIncomingApi && isValidExp(inExp)) {
+    merged.explanation = incomingQ.explanation;
+    merged.explanationMarkdown = incomingQ.explanationMarkdown;
+  } else if (isExistingApi && isValidExp(exExp)) {
+    merged.explanation = existingQ.explanation;
+    merged.explanationMarkdown = existingQ.explanationMarkdown;
+  } else if (!isValidExp(inExp) && isValidExp(exExp)) {
     merged.explanation = existingQ.explanation;
     merged.explanationMarkdown = existingQ.explanationMarkdown;
   }
 
-  // Preserva Educational Objective mais completo
+  // Preserva Educational Objective mais completo da mesma questão
   const exObj = existingQ.educationalObjective || '';
   const inObj = incomingQ.educationalObjective || '';
   if (exObj.length > inObj.length && (!inObj || inObj === 'Educational objective not found.')) {
@@ -795,48 +985,58 @@ function mergeQuestionObjects(existingQ, incomingQ) {
     merged.system = existingQ.system;
   }
 
-  // Mescla alternativas preservando answerid da API + isSelected/isCorrect/correctPercentage do DOM/API
+  // Alternativas COERENTES: escolhe UM ÚNICO conjunto de textos (nunca mistura texto da alt A de um com alt B de outro!)
   const exAlts = Array.isArray(existingQ.alternatives) ? existingQ.alternatives : [];
   const inAlts = Array.isArray(incomingQ.alternatives) ? incomingQ.alternatives : [];
   const finalCorrect = incomingQ.correctChoice || existingQ.correctChoice || '';
   const finalSelected = incomingQ.selectedChoice || existingQ.selectedChoice || '';
 
-  if (exAlts.length > 0 && inAlts.length > 0) {
-    merged.alternatives = exAlts.map((ea, idx) => {
-      const ia = inAlts.find((a) => a.letter === ea.letter) || inAlts[idx] || {};
-      const letter = ea.letter || ia.letter || String.fromCharCode(65 + idx);
-      return {
-        ...ea,
-        ...ia,
-        letter,
-        text: (ea.text && ea.text.length >= (ia.text || '').length ? ea.text : ia.text) || '',
-        isCorrect: Boolean(ea.isCorrect || ia.isCorrect || (finalCorrect && letter === finalCorrect)),
-        isSelected: Boolean(
-          ia.isSelected || ea.isSelected || (finalSelected && letter === finalSelected)
-        ),
-        correctPercentage:
-          ia.correctPercentage !== undefined && ia.correctPercentage !== null
-            ? ia.correctPercentage
-            : ea.correctPercentage !== undefined
-            ? ea.correctPercentage
-            : null
-      };
-    });
-  } else {
-    const baseAlts = inAlts.length > 0 ? inAlts : exAlts;
-    merged.alternatives = baseAlts.map((a, idx) => {
-      const letter = a.letter || String.fromCharCode(65 + idx);
-      return {
-        ...a,
-        letter,
-        isCorrect: Boolean(a.isCorrect || (finalCorrect && letter === finalCorrect)),
-        isSelected: Boolean(a.isSelected || (finalSelected && letter === finalSelected))
-      };
-    });
-  }
-  merged.choices = merged.alternatives;
+  let primaryAlts = [];
+  let metaAlts = [];
 
-  // Mescla imagens e notas
+  if (isIncomingApi && inAlts.length > 0) {
+    primaryAlts = inAlts;
+    metaAlts = exAlts;
+  } else if (isExistingApi && exAlts.length > 0) {
+    primaryAlts = exAlts;
+    metaAlts = inAlts;
+  } else if (inAlts.length > 0) {
+    primaryAlts = inAlts;
+    metaAlts = exAlts;
+  } else {
+    primaryAlts = exAlts;
+    metaAlts = [];
+  }
+
+  merged.alternatives = primaryAlts.map((pa, idx) => {
+    const letter = (pa.letter || String.fromCharCode(65 + idx)).toUpperCase();
+    const ma = metaAlts.find((a) => a && String(a.letter).toUpperCase() === letter) || {};
+    return {
+      ...pa,
+      letter,
+      isCorrect: Boolean(pa.isCorrect || ma.isCorrect || (finalCorrect && letter === finalCorrect)),
+      isSelected: Boolean(
+        pa.isSelected || ma.isSelected || (finalSelected && letter === finalSelected)
+      ),
+      correctPercentage:
+        pa.correctPercentage !== undefined && pa.correctPercentage !== null
+          ? pa.correctPercentage
+          : ma.correctPercentage !== undefined && ma.correctPercentage !== null
+          ? ma.correctPercentage
+          : null
+    };
+  });
+  merged.choices = merged.alternatives;
+  merged.questionChoices = merged.alternatives.map((a) => `${a.letter}. ${a.text}`).join('\n');
+
+  // Mantém a tag de fonte mais autoritativa
+  if (existingQ.source === 'qbankly-api-content' || incomingQ.source === 'qbankly-api-content') {
+    merged.source = 'qbankly-api-content';
+  } else if (isExistingApi || isIncomingApi) {
+    merged.source = 'qbankly-api';
+  }
+
+  // Mescla imagens e notas da mesma questão
   const imgs = new Set([
     ...(Array.isArray(existingQ.questionImages) ? existingQ.questionImages : []),
     ...(Array.isArray(incomingQ.questionImages) ? incomingQ.questionImages : [])
@@ -932,36 +1132,40 @@ function broadcastQuestionToAppTabs(questionData, bankName = 'Qbankly Step 2 CK'
 function addQuestionToSessionQueue(normalizedQ, onlyIfWrong = false, onlyUpdateExisting = false) {
   if (!normalizedQ || (!normalizedQ.qid && !normalizedQ.internalQuestionId)) return;
 
-  chrome.storage.local.get(['qbankly_session_queue', 'qbankly_api_question_cache'], (res) => {
-    const queue = Array.isArray(res.qbankly_session_queue) ? res.qbankly_session_queue : [];
-    const cache = res.qbankly_api_question_cache || {};
-    const qidKey = String(normalizedQ.qid || '');
-    const intKey = String(normalizedQ.internalQuestionId || normalizedQ.qid || '');
+  enqueueStorageOp(
+    () =>
+      new Promise((resolve) => {
+        chrome.storage.local.get(['qbankly_session_queue', QUESTION_CACHE_STORAGE_KEY], (res) => {
+          const queue = Array.isArray(res.qbankly_session_queue) ? res.qbankly_session_queue : [];
+          const cache = res[QUESTION_CACHE_STORAGE_KEY] || {};
 
-    const cachedMatch = cache[qidKey] || cache[intKey] || null;
-    let enrichedQ = cachedMatch ? mergeQuestionObjects(cachedMatch, normalizedQ) : normalizedQ;
-    buildQuestionMarkdownFromData(enrichedQ, enrichedQ.questionNumber);
+          const cachedMatch = findInQuestionCache(cache, normalizedQ);
+          let enrichedQ = cachedMatch ? mergeQuestionObjects(cachedMatch, normalizedQ) : normalizedQ;
+          buildQuestionMarkdownFromData(enrichedQ, enrichedQ.questionNumber);
 
-    const existingIdx = queue.findIndex(
-      (item) =>
-        (qidKey && String(item.qid) === qidKey) ||
-        (intKey && String(item.internalQuestionId || item.qid) === intKey)
-    );
+          const existingIdx = queue.findIndex((item) => areSameQuestion(item, enrichedQ));
 
-    if (existingIdx >= 0) {
-      const mergedQueueItem = mergeQuestionObjects(queue[existingIdx], enrichedQ);
-      mergedQueueItem.updatedAt = Date.now();
-      queue[existingIdx] = mergedQueueItem;
-      chrome.storage.local.set({ qbankly_session_queue: queue });
-    } else if (!onlyUpdateExisting) {
-      if (onlyIfWrong && enrichedQ.isCorrect !== false) return;
-      queue.push({
-        ...enrichedQ,
-        addedAt: Date.now()
-      });
-      chrome.storage.local.set({ qbankly_session_queue: queue });
-    }
-  });
+          if (existingIdx >= 0) {
+            const mergedQueueItem = mergeQuestionObjects(queue[existingIdx], enrichedQ);
+            mergedQueueItem.updatedAt = Date.now();
+            queue[existingIdx] = mergedQueueItem;
+            chrome.storage.local.set({ qbankly_session_queue: queue }, resolve);
+          } else if (!onlyUpdateExisting) {
+            if (onlyIfWrong && enrichedQ.isCorrect !== false) {
+              resolve();
+              return;
+            }
+            queue.push({
+              ...enrichedQ,
+              addedAt: Date.now()
+            });
+            chrome.storage.local.set({ qbankly_session_queue: queue }, resolve);
+          } else {
+            resolve();
+          }
+        });
+      })
+  );
 }
 
 // =========================================================================
@@ -1018,26 +1222,34 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   // --- D. Processar Payload Interceptado em Tempo Real no Modo /test e /history ---
   if (request.type === 'PROCESS_INTERCEPTED_QBANKLY_PAYLOAD') {
     const { url, data } = request;
-    if (!data || typeof data !== 'object') {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
       sendResponse({ success: false });
       return true;
     }
 
     const detectedTestId = extractTestIdFromAnyUrl(url || '');
+    const urlQuestionId = extractQuestionIdFromUrl(url || '');
     if (detectedTestId) {
       chrome.storage.local.set({ qbankly_last_test_id: detectedTestId });
     }
 
     // Desembrulha caso a resposta venha dentro de { data: ... }
-    const rootData = data.data && typeof data.data === 'object' && !Array.isArray(data.data) ? data.data : data;
+    const rootData =
+      data.data && typeof data.data === 'object' && !Array.isArray(data.data) ? data.data : data;
+
+    if (!rootData || Array.isArray(rootData)) {
+      sendResponse({ success: true, kind: 'ignored_array' });
+      return true;
+    }
 
     // Caso 1: É o relatório completo do simulado (/api/v2/history/{testId})
     if (Array.isArray(rootData.userAnswers) && Array.isArray(rootData.questionIds)) {
+      const normalizedSummary = buildHistorySummaryFromApiData(rootData, detectedTestId || '');
       chrome.storage.local.set({
-        qbankly_last_history_summary: rootData,
-        qbankly_last_test_id: rootData.id || detectedTestId
+        qbankly_last_history_summary: normalizedSummary,
+        qbankly_last_test_id: normalizedSummary.id || detectedTestId
       });
-      sendResponse({ success: true, kind: 'history_summary', testId: rootData.id });
+      sendResponse({ success: true, kind: 'history_summary', testId: normalizedSummary.id });
       return true;
     }
 
@@ -1050,7 +1262,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       rawQuestionContent = {
         ...rootData,
         ...rootData.question,
-        questionId: rootData.questionId || rootData.question.id || rootData.id,
+        questionId: urlQuestionId || rootData.questionId || rootData.question.id || rootData.id,
         selectedAnswerId:
           rootData.selectedAnswerId !== undefined
             ? rootData.selectedAnswerId
@@ -1069,66 +1281,78 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         answerSeconds: rawQuestionContent.answerSeconds,
         question: rootData.question
       };
+    } else if (urlQuestionId && !rawQuestionContent.questionId) {
+      rawQuestionContent = { ...rawQuestionContent, questionId: urlQuestionId };
     }
 
-    if (
+    const isLikelyQuestionPayload = Boolean(
       rawQuestionContent &&
-      (typeof rawQuestionContent.question === 'string' ||
-        typeof rawQuestionContent.explanation === 'string' ||
-        Array.isArray(rawQuestionContent.answers) ||
-        rawQuestionContent.questionId ||
-        rawQuestionContent.corrans !== undefined)
-    ) {
+        (typeof rawQuestionContent.question === 'string' ||
+          typeof rawQuestionContent.explanation === 'string' ||
+          Array.isArray(rawQuestionContent.answers) ||
+          (rawQuestionContent.questionId &&
+            (rawQuestionContent.selectedAnswerId !== undefined ||
+              rawQuestionContent.corrans !== undefined ||
+              typeof rawQuestionContent.isCorrect === 'boolean')))
+    );
+
+    if (isLikelyQuestionPayload) {
+      const sourceTag =
+        typeof url === 'string' && url.includes('/content') ? 'qbankly-api-content' : 'qbankly-api';
       const normalized = normalizeQbanklyQuestion(
         { ...rawQuestionContent, testId: detectedTestId },
         userAnswerWrapper,
         null,
-        request.questionNumber || 1
+        request.questionNumber || 1,
+        sourceTag
       );
 
-      chrome.storage.local.get(
-        [
-          'qbankly_api_question_cache',
-          'auto_sync_all_questions',
-          'target_qbank_name',
-          'qbankly_auto_queue_wrong'
-        ],
-        (store) => {
-          const cache = store.qbankly_api_question_cache || {};
-          const prevCached =
-            cache[normalized.qid] ||
-            (normalized.internalQuestionId ? cache[String(normalized.internalQuestionId)] : null) ||
-            null;
+      enqueueStorageOp(
+        () =>
+          new Promise((resolve) => {
+            chrome.storage.local.get(
+              [
+                QUESTION_CACHE_STORAGE_KEY,
+                'auto_sync_all_questions',
+                'target_qbank_name',
+                'qbankly_auto_queue_wrong'
+              ],
+              (store) => {
+                const cache = store[QUESTION_CACHE_STORAGE_KEY] || {};
+                const prevCached = findInQuestionCache(cache, normalized);
 
-          const merged = prevCached ? mergeQuestionObjects(prevCached, normalized) : normalized;
-          buildQuestionMarkdownFromData(merged, merged.questionNumber);
+                const merged = prevCached ? mergeQuestionObjects(prevCached, normalized) : normalized;
+                buildQuestionMarkdownFromData(merged, merged.questionNumber);
 
-          cache[merged.qid] = merged;
-          if (merged.internalQuestionId) {
-            cache[String(merged.internalQuestionId)] = merged;
-          }
+                saveInQuestionCache(cache, merged);
 
-          chrome.storage.local.set({
-            qbankly_api_question_cache: cache,
-            qbankly_current_live_question: merged
-          });
+                const storagePayload = {
+                  [QUESTION_CACHE_STORAGE_KEY]: cache
+                };
+                if (!request.isReplay) {
+                  storagePayload.qbankly_current_live_question = merged;
+                }
 
-          // Se errou a questão em Tutor Mode, adiciona/atualiza automaticamente na Fila de Sessão
-          const autoQueueWrong = store.qbankly_auto_queue_wrong !== false;
-          if (autoQueueWrong && merged.isAnswered && merged.isCorrect === false) {
-            addQuestionToSessionQueue(merged, true, false);
-          } else {
-            // Se a questão já estava na fila (ex: adicionada via +Fila antes de responder), atualiza ela na fila com a explicação e gabarito!
-            addQuestionToSessionQueue(merged, false, true);
-          }
+                chrome.storage.local.set(storagePayload, () => {
+                  // Se errou a questão em Tutor Mode, adiciona/atualiza automaticamente na Fila de Sessão
+                  const autoQueueWrong = store.qbankly_auto_queue_wrong !== false;
+                  if (autoQueueWrong && merged.isAnswered && merged.isCorrect === false) {
+                    addQuestionToSessionQueue(merged, true, false);
+                  } else {
+                    addQuestionToSessionQueue(merged, false, true);
+                  }
 
-          if (store.auto_sync_all_questions !== false && merged.hasFullContent) {
-            const targetBank = store.target_qbank_name || merged.bankName || 'Qbankly Step 2 CK';
-            broadcastQuestionToAppTabs(merged, targetBank);
-          }
+                  if (store.auto_sync_all_questions !== false && merged.hasFullContent) {
+                    const targetBank = store.target_qbank_name || merged.bankName || 'Qbankly Step 2 CK';
+                    broadcastQuestionToAppTabs(merged, targetBank);
+                  }
 
-          sendResponse({ success: true, kind: 'question_content', question: merged });
-        }
+                  sendResponse({ success: true, kind: 'question_content', question: merged });
+                  resolve();
+                });
+              }
+            );
+          })
       );
       return true;
     }
@@ -1145,35 +1369,40 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       return true;
     }
 
-    chrome.storage.local.get(
-      ['qbankly_api_question_cache', 'qbankly_auto_queue_wrong', 'qbankly_session_queue'],
-      (store) => {
-        const cache = store.qbankly_api_question_cache || {};
-        const qidKey = String(incomingQ.qid || incomingQ.questionId || '');
-        const intKey = String(incomingQ.internalQuestionId || qidKey);
-        const prevCached = cache[qidKey] || cache[intKey] || null;
+    enqueueStorageOp(
+      () =>
+        new Promise((resolve) => {
+          chrome.storage.local.get(
+            [QUESTION_CACHE_STORAGE_KEY, 'qbankly_auto_queue_wrong', 'qbankly_session_queue'],
+            (store) => {
+              const cache = store[QUESTION_CACHE_STORAGE_KEY] || {};
+              const prevCached = findInQuestionCache(cache, incomingQ);
 
-        const merged = prevCached ? mergeQuestionObjects(prevCached, incomingQ) : incomingQ;
-        buildQuestionMarkdownFromData(merged, merged.questionNumber);
+              const merged = prevCached ? mergeQuestionObjects(prevCached, incomingQ) : incomingQ;
+              buildQuestionMarkdownFromData(merged, merged.questionNumber);
 
-        if (qidKey) cache[qidKey] = merged;
-        if (intKey) cache[intKey] = merged;
+              saveInQuestionCache(cache, merged);
 
-        chrome.storage.local.set({
-          qbankly_api_question_cache: cache,
-          qbankly_current_live_question: merged
-        });
+              chrome.storage.local.set(
+                {
+                  [QUESTION_CACHE_STORAGE_KEY]: cache,
+                  qbankly_current_live_question: merged
+                },
+                () => {
+                  const autoQueueWrong = store.qbankly_auto_queue_wrong !== false;
+                  if (autoQueueWrong && merged.isAnswered && merged.isCorrect === false) {
+                    addQuestionToSessionQueue(merged, true, false);
+                  } else {
+                    addQuestionToSessionQueue(merged, false, true);
+                  }
 
-        const autoQueueWrong = store.qbankly_auto_queue_wrong !== false;
-        if (autoQueueWrong && merged.isAnswered && merged.isCorrect === false) {
-          addQuestionToSessionQueue(merged, true, false);
-        } else {
-          // Se já estiver na fila de sessão, atualiza imediatamente o Markdown com a resposta/explicação recém-revelada!
-          addQuestionToSessionQueue(merged, false, true);
-        }
-
-        sendResponse({ success: true, question: merged });
-      }
+                  sendResponse({ success: true, question: merged });
+                  resolve();
+                }
+              );
+            }
+          );
+        })
     );
     return true;
   }
@@ -1218,35 +1447,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         }
 
         const data = await res.json();
-        const questionIds = Array.isArray(data.questionIds) ? data.questionIds : [];
-        const userAnswers = Array.isArray(data.userAnswers) ? data.userAnswers : [];
-
-        const uaMap = new Map();
-        userAnswers.forEach((ua) => {
-          if (ua && ua.questionId !== undefined) {
-            uaMap.set(Number(ua.questionId), ua);
-          }
-        });
-
-        const orderedList =
-          questionIds.length > 0
-            ? questionIds.map((qIdNum, idx) => {
-                const ua = uaMap.get(Number(qIdNum)) || { questionId: Number(qIdNum) };
-                return normalizeQbanklyQuestion({ questionId: Number(qIdNum) }, ua, data, idx + 1);
-              })
-            : userAnswers.map((ua, idx) =>
-                normalizeQbanklyQuestion({ questionId: ua.questionId }, ua, data, idx + 1)
-              );
-
-        const summary = {
-          id: data.id || testId,
-          mode: data.mode || 'TUTOR',
-          score: data.score,
-          completedAt: data.completedAt,
-          qbankName: (data.qbank && data.qbank.name) || 'Qbankly Step 2 CK',
-          totalQuestions: orderedList.length,
-          questions: orderedList
-        };
+        const summary = buildHistorySummaryFromApiData(data, testId);
 
         chrome.storage.local.set({
           qbankly_last_history_summary: summary,
@@ -1273,11 +1474,12 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         const testId = (request.testId || tokenData.qbankly_last_test_id || '').toString().trim();
         const items = Array.isArray(request.items) ? request.items : [];
         const syncToApp = Boolean(request.syncToApp);
+        const isHistoryExport = Boolean(request.isHistoryExport);
 
         const store = await new Promise((resolve) =>
           chrome.storage.local.get(
             [
-              'qbankly_api_question_cache',
+              QUESTION_CACHE_STORAGE_KEY,
               'target_qbank_name',
               'qbankly_last_history_summary',
               'qbankly_current_live_question'
@@ -1285,104 +1487,140 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             resolve
           )
         );
-        const cache = store.qbankly_api_question_cache || {};
+        const cache = store[QUESTION_CACHE_STORAGE_KEY] || {};
         const liveQ = store.qbankly_current_live_question || null;
         const targetBank = request.bankName || store.target_qbank_name || 'Qbankly Step 2 CK';
         const testMeta = store.qbankly_last_history_summary || { id: testId };
 
         const results = [];
+        let fetchedCount = 0;
 
         for (let i = 0; i < items.length; i++) {
           const item = items[i];
           const qInternalId = item.internalQuestionId || item.questionId || item.qid;
-          const qidKey = String(item.qid || qInternalId || '');
-          const itemTestId = item.testId || testId;
+          const itemTestId = String(item.testId || testId || '').trim();
           const qNumber = item.questionNumber || i + 1;
-
-          // 1. Mescla com cache em tempo real e com a questão ativa do modo /test
-          let candidate = item;
-          if (cache[String(qInternalId)]) {
-            candidate = mergeQuestionObjects(cache[String(qInternalId)], candidate);
-          }
-          if (qidKey && cache[qidKey]) {
-            candidate = mergeQuestionObjects(cache[qidKey], candidate);
-          }
-          if (liveQ && (String(liveQ.qid) === qidKey || String(liveQ.internalQuestionId) === String(qInternalId))) {
-            candidate = mergeQuestionObjects(candidate, liveQ);
-          }
-
-          let fullQuestion = null;
-          const hasCompleteText = Boolean(
-            candidate.stemMarkdown &&
-              candidate.stemMarkdown.length > 20 &&
-              candidate.explanationMarkdown &&
-              candidate.explanationMarkdown.length > 20 &&
-              candidate.explanationMarkdown !== 'Explanation not found.'
+          const canFetchApiContent = Boolean(
+            token && itemTestId && isRealQuestionId(qInternalId)
           );
 
-          if (hasCompleteText) {
-            fullQuestion = candidate;
-          } else if (token && itemTestId && qInternalId && !String(qInternalId).startsWith('Q-')) {
-            // 2. Busca da API /api/v2/history/{testId}/questions/{questionId}/content se necessário
-            if (i > 0) {
-              const jitter = 160 + Math.floor(Math.random() * 90);
-              await sleep(jitter);
-            }
+          let finalQ = null;
 
-            const url = `https://qbankly.app/api/v2/history/${encodeURIComponent(
-              itemTestId
-            )}/questions/${encodeURIComponent(qInternalId)}/content`;
+          // 1. Para blocos/simulados (/history/{testId}) ou itens com testId+internalQuestionId:
+          // A API /api/v2/history/{testId}/questions/{questionId}/content é SEMPRE a fonte única da verdade!
+          // Só usa cache se for exatamente do mesmo testId + mesmo internalQuestionId + fonte oficial 'qbankly-api-content'.
+          if (canFetchApiContent) {
+            const strictCached = cache[`int:${String(qInternalId).trim()}`];
+            const isStrictSameTestCache = Boolean(
+              !isHistoryExport &&
+                strictCached &&
+                strictCached.source === 'qbankly-api-content' &&
+                strictCached.hasFullContent &&
+                Array.isArray(strictCached.alternatives) &&
+                strictCached.alternatives.length > 0 &&
+                String(strictCached.testId || '') === itemTestId &&
+                areSameQuestion(strictCached, item)
+            );
 
-            try {
-              const res = await fetch(url, {
-                method: 'GET',
-                headers: {
-                  Authorization: token,
-                  Accept: 'application/json'
-                }
-              });
-
-              if (res.ok) {
-                const contentJson = await res.json();
-                const apiNormalized = normalizeQbanklyQuestion(
-                  contentJson,
-                  {
-                    questionId: qInternalId,
-                    selectedAnswerId:
-                      candidate.selectedAnswerId !== undefined
-                        ? candidate.selectedAnswerId
-                        : contentJson.selectedAnswerId,
-                    isCorrect:
-                      candidate.isCorrect !== undefined ? candidate.isCorrect : contentJson.isCorrect,
-                    answerSeconds: candidate.answerSeconds || contentJson.answerSeconds,
-                    question: {
-                      id: qInternalId,
-                      title: contentJson.title || candidate.qid,
-                      corrans: contentJson.corrans || candidate.corrans,
-                      subject: contentJson.subject || { name: candidate.subject },
-                      system: contentJson.system || { name: candidate.system },
-                      Favorite: candidate.favorite || contentJson.Favorite,
-                      correctPercentage:
-                        candidate.globalCorrectPercent !== undefined
-                          ? candidate.globalCorrectPercent
-                          : contentJson.correctPercentage
-                    }
-                  },
-                  testMeta,
-                  qNumber
-                );
-
-                fullQuestion = mergeQuestionObjects(candidate, apiNormalized);
+            if (isStrictSameTestCache) {
+              finalQ = {
+                ...strictCached,
+                questionNumber: qNumber
+              };
+            } else {
+              if (fetchedCount > 0) {
+                const jitter = 160 + Math.floor(Math.random() * 90);
+                await sleep(jitter);
               }
-            } catch (e) {}
+              fetchedCount++;
+
+              const url = `https://qbankly.app/api/v2/history/${encodeURIComponent(
+                itemTestId
+              )}/questions/${encodeURIComponent(qInternalId)}/content`;
+
+              try {
+                const res = await fetch(url, {
+                  method: 'GET',
+                  headers: {
+                    Authorization: token,
+                    Accept: 'application/json'
+                  }
+                });
+
+                if (res.ok) {
+                  const rawJson = await res.json();
+                  const contentJson =
+                    rawJson && rawJson.data && typeof rawJson.data === 'object' && !Array.isArray(rawJson.data)
+                      ? rawJson.data
+                      : rawJson;
+
+                  const returnedId = contentJson?.questionId ?? contentJson?.id;
+                  const idMismatch =
+                    isRealQuestionId(returnedId) &&
+                    String(returnedId).trim() !== String(qInternalId).trim();
+
+                  if (!idMismatch && contentJson) {
+                    const effectiveSelectedId =
+                      item.selectedAnswerId !== undefined &&
+                      item.selectedAnswerId !== null &&
+                      Number(item.selectedAnswerId) > 0
+                        ? Number(item.selectedAnswerId)
+                        : contentJson.selectedAnswerId;
+
+                    // Constrói a questão PURA a partir do JSON oficial da API + metadados do histórico deste bloco
+                    // (NUNCA mescla com DOM ou cache antigo!)
+                    finalQ = normalizeQbanklyQuestion(
+                      { ...contentJson, testId: itemTestId },
+                      {
+                        questionId: qInternalId,
+                        selectedAnswerId: effectiveSelectedId,
+                        isCorrect:
+                          typeof item.isCorrect === 'boolean'
+                            ? item.isCorrect
+                            : contentJson.isCorrect,
+                        answerSeconds: item.answerSeconds || contentJson.answerSeconds,
+                        question: {
+                          id: qInternalId,
+                          title: contentJson.title || (item.hasExplicitTitle ? item.qid : undefined),
+                          corrans:
+                            contentJson.corrans !== undefined && contentJson.corrans !== null
+                              ? contentJson.corrans
+                              : item.corrans,
+                          subject: contentJson.subject || (item.subject ? { name: item.subject } : undefined),
+                          system: contentJson.system || (item.system ? { name: item.system } : undefined),
+                          Favorite: item.favorite || contentJson.Favorite,
+                          correctPercentage:
+                            item.globalCorrectPercent !== undefined && item.globalCorrectPercent !== null
+                              ? item.globalCorrectPercent
+                              : contentJson.correctPercentage
+                        }
+                      },
+                      testMeta,
+                      qNumber,
+                      'qbankly-api-content'
+                    );
+                  }
+                }
+              } catch (e) {}
+            }
           }
 
-          const finalQ = fullQuestion || candidate;
+          // 2. Fallback seguro para Fila de Sessão (/test) sem testId ou caso o fetch /content falhe:
+          // Só mescla entradas com identidade 100% verificada por areSameQuestion!
+          if (!finalQ) {
+            let candidate = { ...item, questionNumber: qNumber };
+            const cachedMatch = findInQuestionCache(cache, candidate);
+            if (cachedMatch) {
+              candidate = mergeQuestionObjects(cachedMatch, candidate);
+            }
+            if (liveQ && areSameQuestion(candidate, liveQ)) {
+              candidate = mergeQuestionObjects(candidate, liveQ);
+            }
+            finalQ = candidate;
+          }
+
           buildQuestionMarkdownFromData(finalQ, qNumber);
-
-          cache[String(qInternalId)] = finalQ;
-          if (finalQ.qid) cache[String(finalQ.qid)] = finalQ;
-
+          saveInQuestionCache(cache, finalQ);
           results.push(finalQ);
 
           if (syncToApp && finalQ) {
@@ -1399,10 +1637,18 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
           });
         }
 
-        chrome.storage.local.set({
-          qbankly_api_question_cache: cache,
-          qbankly_batch_progress: null
-        });
+        await enqueueStorageOp(
+          () =>
+            new Promise((resolve) => {
+              chrome.storage.local.set(
+                {
+                  [QUESTION_CACHE_STORAGE_KEY]: cache,
+                  qbankly_batch_progress: null
+                },
+                resolve
+              );
+            })
+        );
 
         sendResponse({ success: true, questions: results });
       } catch (err) {

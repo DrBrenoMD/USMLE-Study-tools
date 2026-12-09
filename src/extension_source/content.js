@@ -481,14 +481,80 @@ let flashcardWindowRef = null;
 let currentQNumberExt = 1;
 let lastImportedQId = null;
 
-// Cache em memória das questões capturadas via API real do Qbankly (interceptor.js / background.js)
-const liveApiQuestionCache = new Map();
+// Cache em memória separado por namespace (qid de exibição vs internalQuestionId de banco) para impedir colisões entre questões distintas
+const liveApiByQid = new Map();
+const liveApiByInternalId = new Map();
 let lastInterceptedApiQuestion = null;
 let lastQueuedWrongQid = null;
+let interceptorBufferAcknowledged = false;
+
+function isRealNumericQid(val) {
+    if (val === undefined || val === null) return false;
+    const s = String(val).trim();
+    if (!s || s === 'N/A' || s === 'null' || s === 'undefined') return false;
+    if (/^Q-\d+$/i.test(s)) return false;
+    return true;
+}
+
+function isInsideExtensionUi(el) {
+    if (!el || typeof el.closest !== 'function') return false;
+    return Boolean(
+        el.closest(
+            '#qbankly-card-drawer, #qbankly-card-launcher, #qbankly-tts-bar, #qbankly-tts-launcher, #qbankly-toast-container, #qbankly-remote-qr-modal, [data-qbankly-ext-ui]'
+        )
+    );
+}
+
+function storeLiveApiQuestion(q, options = {}) {
+    if (!q || typeof q !== 'object') return;
+    const hasExplicitTitle = q.hasExplicitTitle !== false;
+    if (isRealNumericQid(q.qid) && (hasExplicitTitle || !q.internalQuestionId || String(q.qid) !== String(q.internalQuestionId))) {
+        liveApiByQid.set(String(q.qid), q);
+    }
+    if (isRealNumericQid(q.internalQuestionId)) {
+        liveApiByInternalId.set(String(q.internalQuestionId), q);
+    }
+    if (!options.isReplay || options.isLastReplay) {
+        lastInterceptedApiQuestion = q;
+    }
+}
+
+function lookupLiveApiQuestion(domQId) {
+    if (isRealNumericQid(domQId)) {
+        const key = String(domQId).trim();
+        const byQid = liveApiByQid.get(key);
+        if (byQid) return byQid;
+
+        const byInt = liveApiByInternalId.get(key);
+        if (
+            byInt &&
+            !(byInt.hasExplicitTitle && isRealNumericQid(byInt.qid) && String(byInt.qid) !== key)
+        ) {
+            return byInt;
+        }
+
+        if (
+            lastInterceptedApiQuestion &&
+            (String(lastInterceptedApiQuestion.qid) === key ||
+                (!lastInterceptedApiQuestion.hasExplicitTitle &&
+                    String(lastInterceptedApiQuestion.internalQuestionId) === key))
+        ) {
+            return lastInterceptedApiQuestion;
+        }
+        return null;
+    }
+
+    return lastInterceptedApiQuestion || null;
+}
 
 // Escuta mensagens vindas do interceptor.js (world: "MAIN")
 window.addEventListener('message', (event) => {
     if (!event.data || event.data.source !== 'QBANKLY_MAIN_INTERCEPTOR') return;
+
+    if (event.data.type === 'QBANKLY_BUFFER_REPLAY_DONE') {
+        interceptorBufferAcknowledged = true;
+        return;
+    }
 
     if (event.data.type === 'QBANKLY_AUTH_TOKEN' && event.data.payload && event.data.payload.token) {
         if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
@@ -501,27 +567,31 @@ window.addEventListener('message', (event) => {
     }
 
     if (event.data.type === 'QBANKLY_API_RESPONSE' && event.data.payload) {
+        interceptorBufferAcknowledged = true;
+        const isReplay = Boolean(event.data.isReplay);
+        const isLastReplay = Boolean(event.data.isLastReplay);
         if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
             chrome.runtime.sendMessage({
                 type: 'PROCESS_INTERCEPTED_QBANKLY_PAYLOAD',
                 url: event.data.payload.url,
                 data: event.data.payload.data,
-                questionNumber: currentQNumberExt
+                questionNumber: currentQNumberExt,
+                isReplay: isReplay
             }, (resp) => {
                 if (resp && resp.success && resp.kind === 'question_content' && resp.question) {
                     const q = resp.question;
-                    if (q.qid) liveApiQuestionCache.set(String(q.qid), q);
-                    if (q.internalQuestionId) liveApiQuestionCache.set(String(q.internalQuestionId), q);
-                    lastInterceptedApiQuestion = q;
+                    storeLiveApiQuestion(q, { isReplay, isLastReplay });
 
-                    setTimeout(() => {
-                        if (typeof atualizarStatusCardQuestaoAtual === 'function') {
-                            atualizarStatusCardQuestaoAtual();
-                        }
-                        if (typeof autoImportarQuestaoSeNavegou === 'function') {
-                            autoImportarQuestaoSeNavegou(true);
-                        }
-                    }, 120);
+                    if (!isReplay || isLastReplay) {
+                        setTimeout(() => {
+                            if (typeof atualizarStatusCardQuestaoAtual === 'function') {
+                                atualizarStatusCardQuestaoAtual();
+                            }
+                            if (typeof autoImportarQuestaoSeNavegou === 'function') {
+                                autoImportarQuestaoSeNavegou(true);
+                            }
+                        }, 120);
+                    }
                 }
             });
         }
@@ -530,6 +600,7 @@ window.addEventListener('message', (event) => {
 
 // Solicita ao interceptor.js (que roda em document_start) o replay de quaisquer tokens/payloads capturados antes do content.js carregar
 function solicitarBufferInterceptor() {
+    if (interceptorBufferAcknowledged) return;
     try {
         window.postMessage(
             {
@@ -693,13 +764,14 @@ function atualizarVisibilidadeBotaoQBank() {
 function extrairIdQuestaoAtual() {
     let qId = '';
 
-    // 1. Procura label "Q ID", "QID", "Question ID", "ID" e seu irmão adjacente (como no QBankly: span com texto "Q ID" seguido de span com "752" ou "4262")
+    // 1. Procura label "Q ID", "QID", "Question ID", "ID" e seu irmão adjacente (ignorando a própria UI injetada pela extensão)
     const allLabels = Array.from(document.querySelectorAll('span, button, div, dt, td, p, strong, b, label'));
     for (let el of allLabels) {
+        if (isInsideExtensionUi(el)) continue;
         const txt = (el.innerText || el.textContent || '').trim();
         if (/^(?:Q\s*ID|QID|Question\s*ID|ID)$/i.test(txt)) {
             const next = el.nextElementSibling || (el.parentElement ? el.parentElement.querySelector('span:nth-child(2), [title], [class*="semibold"], strong, b') : null);
-            if (next && next !== el) {
+            if (next && next !== el && !isInsideExtensionUi(next)) {
                 const val = (next.getAttribute('title') || next.innerText || next.textContent || '').replace(/[^0-9]/g, '');
                 if (val && val.length >= 1 && val.length <= 8) { qId = val; break; }
             }
@@ -708,7 +780,8 @@ function extrairIdQuestaoAtual() {
 
     // 2. Procura Question Id / QID na navbar ou cabeçalho: "Question Id: 4262", "QID: 752", "Question ID: 701"
     if (!qId) {
-        const headerEl = Array.from(document.querySelectorAll('span, div, p, strong, b, h1, h2, h3, h4, h5, h6, dt, dd')).find(el => 
+        const headerEl = Array.from(document.querySelectorAll('span, div, p, strong, b, h1, h2, h3, h4, h5, h6, dt, dd')).find(el =>
+            !isInsideExtensionUi(el) &&
             /(?:Question\s*Id|Q\s*ID|QID)\s*[:#]?\s*\d+/i.test(el.textContent || '')
         );
         if (headerEl) {
@@ -718,17 +791,19 @@ function extrairIdQuestaoAtual() {
     }
 
     // 3. Atualiza o número da questão pelo item (ex: "Item 51 of 60", "Item 5 of 40" ou "51 / 60")
-    const itemEl = Array.from(document.querySelectorAll('span, div, p, b, strong')).find(el => 
-        /Item\s*\d+\s*(?:of|\/|de)\s*\d+/i.test(el.textContent || '') || /^\s*\d+\s*\/\s*\d+\s*$/.test(el.textContent || '')
+    const itemEl = Array.from(document.querySelectorAll('span, div, p, b, strong')).find(el =>
+        !isInsideExtensionUi(el) &&
+        (/Item\s*\d+\s*(?:of|\/|de)\s*\d+/i.test(el.textContent || '') || /^\s*\d+\s*\/\s*\d+\s*$/.test(el.textContent || ''))
     );
     if (itemEl) {
         const m = itemEl.textContent.match(/(?:Item\s*)?(\d+)\s*(?:of|\/|de)\s*(\d+)/i);
         if (m) currentQNumberExt = parseInt(m[1], 10);
     }
 
-    // 4. Fallback no body text (Suporta QIDs de 1 a 8 dígitos)
-    const bodyText = document.body ? document.body.innerText : '';
+    // 4. Fallback no texto principal da página (evitando ler elementos da gaveta da extensão)
     if (!qId) {
+        const mainRoot = document.querySelector('main, [role="main"], .max-w-5xl') || document.body;
+        const bodyText = mainRoot ? mainRoot.innerText : '';
         const matchQId = bodyText.match(/(?:Question\s*Id|Quest[aã]o|Q\s*ID|QID)\s*[:#]?\s*(\d{1,8})/i);
         if (matchQId && matchQId[1]) qId = matchQId[1];
     }
@@ -1090,50 +1165,75 @@ function gerarTagsUnicas(qId, subject, system) {
 
 function extrairDadosCompletosQuestao() {
     const domQId = extrairIdQuestaoAtual();
-    const apiQ =
-        (domQId && liveApiQuestionCache.get(String(domQId))) ||
-        (lastInterceptedApiQuestion &&
-        (!domQId || domQId.startsWith('Q-') || String(lastInterceptedApiQuestion.qid) === String(domQId))
-            ? lastInterceptedApiQuestion
-            : null);
+    const apiQ = lookupLiveApiQuestion(domQId);
 
-    const qId = (apiQ && apiQ.qid) || domQId;
+    const apiHasCoherentContent = Boolean(
+        apiQ &&
+        (apiQ.source === 'qbankly-api-content' || apiQ.source === 'qbankly-api' || apiQ.hasFullContent) &&
+        apiQ.questionStem &&
+        apiQ.questionStem.trim().length > 15 &&
+        Array.isArray(apiQ.alternatives) &&
+        apiQ.alternatives.length > 0
+    );
+
+    const domMatchesApi = Boolean(
+        apiQ &&
+        (!isRealNumericQid(domQId) ||
+            String(apiQ.qid) === String(domQId) ||
+            (!apiQ.hasExplicitTitle && String(apiQ.internalQuestionId) === String(domQId)))
+    );
+
+    const qId =
+        (apiQ && apiQ.hasExplicitTitle && isRealNumericQid(apiQ.qid) ? String(apiQ.qid) : '') ||
+        (isRealNumericQid(domQId) ? String(domQId) : '') ||
+        (apiQ && apiQ.qid) ||
+        domQId;
+
     const stemArr = extrairEnunciadoParaFila();
     const domStem = stemArr
         .filter((i) => i.text !== 'Question text not found.' && i.text !== 'Texto do enunciado não identificado.')
         .map((i) => i.text)
         .join('\n\n');
-    const questionStem = domStem || (apiQ && apiQ.questionStem) || `Questão #${currentQNumberExt}`;
 
     const resultado = extrairResultadoResolucaoQuestao();
     const resumoBloco = extrairResumoBlocoCompleto();
-
-    // Extrai alternativas estruturadas: combina a ordenação oficial da API (answerid crescente 1=A, 2=B...) com o estado ao vivo do DOM (seleção do usuário, gabarito revelado pós-Submit e porcentagens)
     const domAlternatives = extrairAlternativasDetalhadas();
     const domByLetter = new Map();
     domAlternatives.forEach((da) => {
         if (da && da.letter) domByLetter.set(String(da.letter).toUpperCase(), da);
     });
 
-    const rawBaseAlternatives =
-        apiQ && Array.isArray(apiQ.alternatives) && apiQ.alternatives.length > 0
-            ? apiQ.alternatives
-            : domAlternatives;
+    // REGRA ANTI-MISTURA:
+    // Quando a API já forneceu o pacote completo (enunciado + alternativas) para este QID,
+    // usamos enunciado, alternativas e explicação COERENTEMENTE da API (nunca misturando
+    // domStem de uma questão com apiQ.alternatives de outra). O DOM apenas complementa o estado
+    // ao vivo (seleção/gabarito/porcentagem) quando domQId corresponde ao mesmo QID.
+    const questionStem = apiHasCoherentContent
+        ? apiQ.questionStem
+        : domStem || (apiQ && domMatchesApi && apiQ.questionStem) || `Questão #${currentQNumberExt}`;
+
+    const rawBaseAlternatives = apiHasCoherentContent
+        ? [...apiQ.alternatives].sort((a, b) => (Number(a.answerid) || 0) - (Number(b.answerid) || 0))
+        : domAlternatives.length > 0
+        ? domAlternatives
+        : apiQ && domMatchesApi && Array.isArray(apiQ.alternatives)
+        ? [...apiQ.alternatives].sort((a, b) => (Number(a.answerid) || 0) - (Number(b.answerid) || 0))
+        : [];
+
+    const allowDomStatusOverlay = !apiHasCoherentContent || domMatchesApi;
 
     const selectedChoiceFromDomOrApi =
-        resultado.selectedChoice ||
-        (domAlternatives.find((a) => a.isSelected)?.letter || '') ||
+        (allowDomStatusOverlay && (resultado.selectedChoice || (domAlternatives.find((a) => a.isSelected)?.letter || ''))) ||
         (apiQ && apiQ.selectedChoice) ||
         '';
     const correctChoiceFromDomOrApi =
-        resultado.correctChoice ||
-        (domAlternatives.find((a) => a.isCorrect)?.letter || '') ||
         (apiQ && apiQ.correctChoice) ||
+        (allowDomStatusOverlay && (resultado.correctChoice || (domAlternatives.find((a) => a.isCorrect)?.letter || ''))) ||
         '';
 
     const detailedAlternatives = rawBaseAlternatives.map((a, idx) => {
         const letter = (a.letter || String.fromCharCode(65 + idx)).toUpperCase();
-        const domMatch = domByLetter.get(letter);
+        const domMatch = allowDomStatusOverlay ? domByLetter.get(letter) : null;
         const isCorrect = Boolean(
             a.isCorrect ||
             (domMatch && domMatch.isCorrect) ||
@@ -1155,7 +1255,7 @@ function extrairDadosCompletosQuestao() {
             id: a.id || `alt-${idx + 1}`,
             answerid: a.answerid || idx + 1,
             letter,
-            text: a.text || (domMatch && domMatch.text) || '',
+            text: apiHasCoherentContent ? (a.text || '') : (a.text || (domMatch && domMatch.text) || ''),
             isCorrect,
             isSelected,
             correctPercentage: pct,
@@ -1170,31 +1270,34 @@ function extrairDadosCompletosQuestao() {
         .filter((i) => i.text !== 'Explanation not found.')
         .map((i) => i.text)
         .join('\n\n');
-    const explanation =
-        (domExp && domExp.length >= ((apiQ && apiQ.explanation) || '').length ? domExp : (apiQ && apiQ.explanation) || domExp) || '';
+    const explanation = apiHasCoherentContent
+        ? (apiQ.explanation && apiQ.explanation.trim().length > 10 ? apiQ.explanation : (domMatchesApi ? domExp : ''))
+        : domExp || (apiQ && domMatchesApi && apiQ.explanation) || '';
 
     const objArr = extrairObjetivoParaFila();
     const domObj = objArr
         .filter((i) => i.text !== 'Educational objective not found.')
         .map((i) => i.text)
         .join('\n\n');
-    const educationalObjective = domObj || (apiQ && apiQ.educationalObjective) || '';
+    const educationalObjective = apiHasCoherentContent
+        ? (apiQ.educationalObjective || (domMatchesApi ? domObj : ''))
+        : domObj || (apiQ && domMatchesApi && apiQ.educationalObjective) || '';
 
     const subSys = extrairSubjectESystem();
     const finalSubject =
-        (subSys.subject && !/click\s*to\s*show/i.test(subSys.subject) ? subSys.subject : '') ||
         (apiQ && apiQ.subject) ||
+        (subSys.subject && !/click\s*to\s*show/i.test(subSys.subject) ? subSys.subject : '') ||
         subSys.subject ||
         '';
     const finalSystem =
-        (subSys.system && !/click\s*to\s*show/i.test(subSys.system) ? subSys.system : '') ||
         (apiQ && apiQ.system) ||
+        (subSys.system && !/click\s*to\s*show/i.test(subSys.system) ? subSys.system : '') ||
         subSys.system ||
         '';
 
-    const domImages = extrairTodasImagensQuestao();
+    const domImages = allowDomStatusOverlay ? extrairTodasImagensQuestao() : [];
     const apiImages = (apiQ && Array.isArray(apiQ.questionImages) ? apiQ.questionImages : []);
-    const questionImages = Array.from(new Set([...domImages, ...apiImages]));
+    const questionImages = Array.from(new Set([...apiImages, ...domImages]));
 
     const tags = gerarTagsUnicas(qId, finalSubject, finalSystem);
 
@@ -1204,12 +1307,12 @@ function extrairDadosCompletosQuestao() {
         (detailedAlternatives.find((a) => a.isCorrect)?.letter || '');
 
     const isAnswered = Boolean(
-        resultado.isAnswered ||
+        (allowDomStatusOverlay && resultado.isAnswered) ||
         (apiQ && apiQ.isAnswered) ||
         Boolean(explanation && explanation.trim().length > 25) ||
         Boolean(correctChoice)
     );
-    let isCorrect = resultado.isAnswered ? resultado.isCorrect : apiQ ? apiQ.isCorrect : undefined;
+    let isCorrect = allowDomStatusOverlay && resultado.isAnswered ? resultado.isCorrect : apiQ ? apiQ.isCorrect : undefined;
 
     if (isAnswered && isCorrect === undefined && selectedChoice && correctChoice) {
         isCorrect = selectedChoice === correctChoice;
@@ -1231,17 +1334,19 @@ function extrairDadosCompletosQuestao() {
     return {
         questionId: qId,
         qid: qId,
-        internalQuestionId: (apiQ && apiQ.internalQuestionId) || qId,
+        internalQuestionId: (apiQ && apiQ.internalQuestionId) || undefined,
+        hasExplicitTitle: Boolean((apiQ && apiQ.hasExplicitTitle) || isRealNumericQid(domQId)),
+        source: apiHasCoherentContent ? (apiQ.source || 'qbankly-api') : 'dom',
         testId: (apiQ && apiQ.testId) || extrairTestIdDaUrlAtual() || undefined,
         questionNumber: currentQNumberExt,
         title: (apiQ && apiQ.title) || `Questão #${currentQNumberExt} (QID ${qId})`,
         questionStem: questionStem,
-        stemMarkdown: (apiQ && apiQ.stemMarkdown) || '',
+        stemMarkdown: (apiHasCoherentContent && apiQ.stemMarkdown) || '',
         alternatives: detailedAlternatives,
         choices: detailedAlternatives,
         questionChoices: questionChoices || '',
         explanation: explanation,
-        explanationMarkdown: (apiQ && apiQ.explanationMarkdown) || '',
+        explanationMarkdown: (apiHasCoherentContent && apiQ.explanationMarkdown) || '',
         educationalObjective: educationalObjective,
         subject: finalSubject,
         subjective: finalSubject,
@@ -1249,7 +1354,7 @@ function extrairDadosCompletosQuestao() {
         questionImages: questionImages,
         images: questionImages,
         notes: (apiQ && apiQ.notes) || [],
-        markdown: (apiQ && apiQ.markdown) || '',
+        markdown: (apiHasCoherentContent && apiQ.markdown) || '',
         hasFullContent: Boolean(questionStem && (explanation || detailedAlternatives.length > 0)),
         // Resultados da Resolução do QBank Externo
         isAnswered: isAnswered,
@@ -1258,10 +1363,10 @@ function extrairDadosCompletosQuestao() {
         correctChoice: correctChoice,
         corrans: (apiQ && apiQ.corrans) || (correctChoice ? correctChoice.charCodeAt(0) - 64 : undefined),
         selectedAnswerId: (apiQ && apiQ.selectedAnswerId) || (selectedChoice ? selectedChoice.charCodeAt(0) - 64 : undefined),
-        resolutionTimeSeconds: resultado.resolutionTimeSeconds || (apiQ && apiQ.resolutionTimeSeconds) || 60,
+        resolutionTimeSeconds: (allowDomStatusOverlay && resultado.resolutionTimeSeconds) || (apiQ && apiQ.resolutionTimeSeconds) || 60,
         reviewTimeSeconds: reviewTimeSeconds,
         globalCorrectPercent:
-            resultado.globalCorrectPercent !== null
+            allowDomStatusOverlay && resultado.globalCorrectPercent !== null
                 ? resultado.globalCorrectPercent
                 : apiQ && apiQ.globalCorrectPercent !== undefined
                 ? apiQ.globalCorrectPercent
@@ -1285,9 +1390,7 @@ function adicionarQuestaoAtualNaFila(isAutoWrong = false) {
             },
             (resp) => {
                 if (resp && resp.question) {
-                    if (resp.question.qid) liveApiQuestionCache.set(String(resp.question.qid), resp.question);
-                    if (resp.question.internalQuestionId) liveApiQuestionCache.set(String(resp.question.internalQuestionId), resp.question);
-                    lastInterceptedApiQuestion = resp.question;
+                    storeLiveApiQuestion(resp.question);
                 }
                 if (isAutoWrong) {
                     mostrarToastFlutuante(
@@ -1318,8 +1421,7 @@ function copiarMarkdownQuestaoAtual() {
             async (resp) => {
                 const finalQ = (resp && resp.question) || qData;
                 if (finalQ && finalQ.qid) {
-                    liveApiQuestionCache.set(String(finalQ.qid), finalQ);
-                    lastInterceptedApiQuestion = finalQ;
+                    storeLiveApiQuestion(finalQ);
                 }
                 const mdText =
                     (finalQ && finalQ.markdown) ||
@@ -1734,9 +1836,7 @@ function autoImportarQuestaoSeNavegou(force = false) {
                 question: cardData
             }, (syncResp) => {
                 if (syncResp && syncResp.question) {
-                    if (syncResp.question.qid) liveApiQuestionCache.set(String(syncResp.question.qid), syncResp.question);
-                    if (syncResp.question.internalQuestionId) liveApiQuestionCache.set(String(syncResp.question.internalQuestionId), syncResp.question);
-                    lastInterceptedApiQuestion = syncResp.question;
+                    storeLiveApiQuestion(syncResp.question);
                 }
             });
 
@@ -1990,7 +2090,7 @@ function mostrarFeedbackDrawer(texto) {
 function atualizarStatusCardQuestaoAtual() {
     const cardData = extrairDadosCompletosQuestao();
     const qId = cardData.qid || extrairIdQuestaoAtual();
-    const hasApiHit = Boolean(liveApiQuestionCache.has(String(qId)) || (lastInterceptedApiQuestion && String(lastInterceptedApiQuestion.qid) === String(qId)));
+    const hasApiHit = Boolean(lookupLiveApiQuestion(qId));
 
     const badgeLauncher = document.getElementById('qbankly-launcher-badge');
     if (badgeLauncher) badgeLauncher.innerText = 'Q' + currentQNumberExt;
@@ -3254,14 +3354,18 @@ function extrairEnunciadoParaFila() {
         'article.question',
         '.case-study'
     ];
-    const choicesAnchor = document.querySelector(
-        '.choices-container, .answer-choices, table.choices, table:has([role="radio"]), table:has(input[type="radio"])'
-    );
+    const choicesAnchor =
+        Array.from(
+            document.querySelectorAll(
+                '.choices-container, .answer-choices, table.choices, table:has([role="radio"]), table:has(input[type="radio"]), table:has(tr .lucide-check), table:has(tr .lucide-x), table:has(tr.cursor-default)'
+            )
+        ).find((el) => !isInsideExtensionUi(el) && !el.classList.contains('table-default-style')) || null;
 
     for (let sel of seletoresStem) {
         try {
             const els = Array.from(document.querySelectorAll(sel));
             for (const el of els) {
+                if (isInsideExtensionUi(el)) continue;
                 // Ignora se este bloco estiver DEPOIS da tabela de alternativas (pois seria a explicação!)
                 if (
                     choicesAnchor &&
@@ -3284,6 +3388,7 @@ function extrairEnunciadoParaFila() {
     const elements = Array.from(document.querySelectorAll('p, table.table-default-style, div'));
     const blocosStem = [];
     for (let el of elements) {
+        if (isInsideExtensionUi(el)) continue;
         if (
             choicesAnchor &&
             (choicesAnchor === el ||
@@ -3313,7 +3418,8 @@ function extrairEnunciadoParaFila() {
 
 function extrairAlternativasDetalhadas() {
     const list = [];
-    
+    const seenLetters = new Set();
+
     // 0. Procura banner superior de resultado da questão (role="alert")
     let explicitCorrectFromBanner = '';
     let isQuestionMarkedCorrectOnPage = false;
@@ -3321,6 +3427,7 @@ function extrairAlternativasDetalhadas() {
 
     const alertElements = Array.from(document.querySelectorAll('div[role="alert"], [class*="border-l-red"], [class*="border-l-green"]'));
     alertElements.forEach(alertEl => {
+        if (isInsideExtensionUi(alertEl)) return;
         const textAlert = (alertEl.innerText || alertEl.textContent || '').trim();
         if (/Incorrect/i.test(textAlert)) isQuestionMarkedIncorrectOnPage = true;
         if (/^Correct|\bCorrect\b/i.test(textAlert) && !/Incorrect/i.test(textAlert)) isQuestionMarkedCorrectOnPage = true;
@@ -3331,8 +3438,25 @@ function extrairAlternativasDetalhadas() {
         }
     });
 
-    // 1. Tabela de alternativas do Q-Bank
-    const parentTable = document.querySelector('table tbody, table.choices, table:has(tr .lucide-check), table:has(tr [role="radio"])');
+    // 1. Escopa estritamente à tabela de alternativas do Q-Bank (nunca misturando com tabelas de exames/explicação .table-default-style)
+    const candidateTables = Array.from(document.querySelectorAll('table')).filter(
+        (t) =>
+            !isInsideExtensionUi(t) &&
+            !t.classList.contains('table-default-style') &&
+            !t.closest('.table-default-style')
+    );
+    const parentTable =
+        candidateTables.find((t) =>
+            t.matches('table.choices') ||
+            Boolean(t.querySelector('[role="radio"], input[type="radio"], tr .lucide-check, tr .lucide-x'))
+        ) ||
+        candidateTables.find((t) => {
+            const trs = Array.from(t.querySelectorAll('tbody tr, tr'));
+            const letterRows = trs.filter((tr) => /^\s*[A-H][\.\)]/m.test((tr.innerText || '').trim()));
+            return letterRows.length >= 2 && letterRows.length <= 10;
+        }) ||
+        null;
+
     let tableHeaders = [];
     if (parentTable) {
         const headerRow = parentTable.querySelector('thead tr, tr:first-child:has(th), tr:first-child:has(td.font-bold)');
@@ -3345,9 +3469,12 @@ function extrairAlternativasDetalhadas() {
         }
     }
 
-    const linhas = Array.from(document.querySelectorAll('table tbody tr, table.choices tr, tr[class*="flex items-start"], .choice-row, [class*="alternative"]'));
-    
+    const linhas = parentTable
+        ? Array.from(parentTable.querySelectorAll('tbody tr, tr'))
+        : Array.from(document.querySelectorAll('.choices-container tr, .answer-choices tr, tr[class*="flex items-start"], .choice-row, [class*="alternative"]'));
+
     const validRows = linhas.filter(tr => {
+        if (isInsideExtensionUi(tr) || tr.closest('.table-default-style')) return false;
         const txt = (tr.innerText || '').trim();
         return /^[A-H][\.\)]|^\s*[A-H]\s*[\.\)]/m.test(txt) || tr.querySelector('[role="radio"], input[type="radio"], .lucide-check, .lucide-x');
     });
@@ -3362,6 +3489,7 @@ function extrairAlternativasDetalhadas() {
             if (letterMatch && letterMatch[1]) {
                 letter = letterMatch[1].toUpperCase();
             }
+            if (seenLetters.has(letter)) return;
 
             // A.2 Detectar porcentagem de acerto da alternativa se exibida ex: "(64%)" ou "64%"
             let correctPercentage = undefined;
@@ -3462,9 +3590,10 @@ function extrairAlternativasDetalhadas() {
             }
 
             if (text && text.length > 0) {
+                seenLetters.add(letter);
                 list.push({
-                    id: `alt-${idx + 1}`,
-                    answerid: idx + 1,
+                    id: `alt-${list.length + 1}`,
+                    answerid: letter.charCodeAt(0) - 64,
                     letter,
                     text,
                     isCorrect,
@@ -3481,6 +3610,7 @@ function extrairAlternativasDetalhadas() {
         const elementsWithChoices = Array.from(document.querySelectorAll('div, p, li'));
         const matched = [];
         elementsWithChoices.forEach(el => {
+            if (isInsideExtensionUi(el)) return;
             if (el.children.length <= 1) {
                 const txt = (el.innerText || '').trim();
                 const m = txt.match(/^([A-H])[\.\)]\s+(.*)$/);

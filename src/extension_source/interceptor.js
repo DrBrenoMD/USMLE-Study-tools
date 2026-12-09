@@ -47,24 +47,38 @@
               source: 'QBANKLY_MAIN_INTERCEPTOR',
               type: 'QBANKLY_AUTH_TOKEN',
               payload: { token: window.__qbanklyLastAuthToken },
+              isReplay: true,
               href: window.location.href,
               timestamp: Date.now()
             },
             '*'
           );
         }
-        for (let i = 0; i < window.__qbanklyApiBuffer.length; i++) {
+        const total = window.__qbanklyApiBuffer.length;
+        for (let i = 0; i < total; i++) {
           window.postMessage(
             {
               source: 'QBANKLY_MAIN_INTERCEPTOR',
               type: 'QBANKLY_API_RESPONSE',
               payload: window.__qbanklyApiBuffer[i],
+              isReplay: true,
+              isLastReplay: i === total - 1,
               href: window.location.href,
               timestamp: Date.now()
             },
             '*'
           );
         }
+        window.postMessage(
+          {
+            source: 'QBANKLY_MAIN_INTERCEPTOR',
+            type: 'QBANKLY_BUFFER_REPLAY_DONE',
+            count: total,
+            href: window.location.href,
+            timestamp: Date.now()
+          },
+          '*'
+        );
       } catch (e) {}
     }
   });

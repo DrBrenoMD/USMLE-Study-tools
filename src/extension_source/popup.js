@@ -92,6 +92,7 @@ let selectedQueueIds = new Set(); // Set de internalQuestionId / qid
 let currentLiveTestQuestion = null; // Questão ativa em tempo real durante a resolução (/test)
 let isActiveTabTestPage = false;
 let isActiveTabHistoryPage = false;
+let lastExplicitSource = null; // 'history' | 'queue' | null
 
 const tokenDot = document.getElementById('qbankly-token-dot');
 const tokenLabel = document.getElementById('qbankly-token-label');
@@ -253,6 +254,7 @@ btnLoadHistory.addEventListener('click', () => {
       }
 
       currentHistorySummary = resp.summary;
+      lastExplicitSource = 'history';
       inputHistoryTestId.value = currentHistorySummary.id;
       // Seleciona por padrão "Só Erradas" (ou "Todas" se não houver erradas)
       const wrongCount = currentHistorySummary.questions.filter((q) => q.isCorrect === false).length;
@@ -506,6 +508,7 @@ function renderSessionQueueUI() {
 }
 
 document.getElementById('btn-add-active-to-queue').addEventListener('click', () => {
+  lastExplicitSource = 'queue';
   chrome.tabs.query({ active: true, currentWindow: true }, (activeTabs) => {
     const tab = activeTabs && activeTabs[0];
     if (!tab || !tab.id) return;
@@ -537,7 +540,7 @@ document.getElementById('btn-clear-queue').addEventListener('click', () => {
 });
 
 // 4. Seleção de Questões Alvo e Fatiamento em Lotes (1, 5, 6 ou 8 questões)
-function getSelectedQuestionsForExport() {
+function resolveExportSelection() {
   const sourceMode = selectExportSource.value;
 
   const historySelected =
@@ -554,22 +557,33 @@ function getSelectedQuestionsForExport() {
   const liveFallback =
     currentLiveTestQuestion && currentLiveTestQuestion.qid ? [currentLiveTestQuestion] : [];
 
-  if (sourceMode === 'history') return historySelected;
+  if (sourceMode === 'history') {
+    return { items: historySelected, sourceKind: 'history' };
+  }
   if (sourceMode === 'queue') {
-    return queueSelected.length > 0 ? queueSelected : liveFallback;
+    return queueSelected.length > 0
+      ? { items: queueSelected, sourceKind: 'queue' }
+      : { items: liveFallback, sourceKind: liveFallback.length > 0 ? 'live' : 'none' };
   }
 
-  // Modo Auto: se o usuário está na tela de resolução (/test) ou tem itens na Fila de Sessão, prioriza a Fila / Questão Ativa!
-  if (isActiveTabTestPage) {
-    if (queueSelected.length > 0) return queueSelected;
-    if (liveFallback.length > 0) return liveFallback;
+  // Modo Auto: respeita o simulado explicitamente carregado ou a aba ativa (/history vs /test)
+  if (lastExplicitSource === 'history' && historySelected.length > 0) {
+    return { items: historySelected, sourceKind: 'history' };
   }
   if (isActiveTabHistoryPage && historySelected.length > 0) {
-    return historySelected;
+    return { items: historySelected, sourceKind: 'history' };
   }
-  if (queueSelected.length > 0) return queueSelected;
-  if (historySelected.length > 0) return historySelected;
-  return liveFallback;
+  if (isActiveTabTestPage) {
+    if (queueSelected.length > 0) return { items: queueSelected, sourceKind: 'queue' };
+    if (liveFallback.length > 0) return { items: liveFallback, sourceKind: 'live' };
+  }
+  if (historySelected.length > 0) return { items: historySelected, sourceKind: 'history' };
+  if (queueSelected.length > 0) return { items: queueSelected, sourceKind: 'queue' };
+  return { items: liveFallback, sourceKind: liveFallback.length > 0 ? 'live' : 'none' };
+}
+
+function getSelectedQuestionsForExport() {
+  return resolveExportSelection().items;
 }
 
 function sliceIntoChunks(arr, chunkSize) {
@@ -584,9 +598,22 @@ function sliceIntoChunks(arr, chunkSize) {
 }
 
 function updateBatchChunkOptions() {
-  const items = getSelectedQuestionsForExport();
+  const { items, sourceKind } = resolveExportSelection();
   const batchSize = parseInt(selectBatchSize.value, 10) || 0;
   const chunks = items.length > 0 ? sliceIntoChunks(items, batchSize) : [];
+
+  const indicator = document.getElementById('export-source-indicator');
+  if (indicator) {
+    if (sourceKind === 'history' && currentHistorySummary) {
+      indicator.textContent = `Simulado #${currentHistorySummary.id} (${items.length} Qs) • API /content`;
+    } else if (sourceKind === 'queue') {
+      indicator.textContent = `Fila /test (${items.length} Qs) • Pausa 150-250ms`;
+    } else if (sourceKind === 'live' && currentLiveTestQuestion) {
+      indicator.textContent = `Questão Ativa QID ${currentLiveTestQuestion.qid}`;
+    } else {
+      indicator.textContent = 'Pausa 150-250ms ativa';
+    }
+  }
 
   selectCopyChunkIndex.innerHTML = `<option value="all">Todas as Selecionadas (${items.length} questões)</option>`;
   if (chunks.length > 1) {
@@ -647,7 +674,7 @@ function buildBatchMarkdownDocument(questionsBatch, batchIndex = 1, totalBatches
 }
 
 async function fetchFullContentForSelectedQuestions(syncToApp = false) {
-  const selected = getSelectedQuestionsForExport();
+  const { items: selected, sourceKind } = resolveExportSelection();
   if (selected.length === 0) {
     showToast('⚠️ Selecione pelo menos 1 questão no Simulado ou na Fila de Sessão.');
     return null;
@@ -663,7 +690,10 @@ async function fetchFullContentForSelectedQuestions(syncToApp = false) {
   progressPct.textContent = `0/${selected.length}`;
   progressBar.style.width = '5%';
 
-  const testId = (inputHistoryTestId.value || (currentHistorySummary && currentHistorySummary.id) || '').trim();
+  const isHistoryExport = sourceKind === 'history';
+  const testId = isHistoryExport
+    ? ((currentHistorySummary && currentHistorySummary.id) || inputHistoryTestId.value || '').trim()
+    : '';
   const bankName = (document.getElementById('target-qbank-name')?.value || 'Qbankly Step 2 CK').trim();
 
   return new Promise((resolve) => {
@@ -673,7 +703,8 @@ async function fetchFullContentForSelectedQuestions(syncToApp = false) {
         testId: testId,
         items: selected,
         syncToApp: syncToApp,
-        bankName: bankName
+        bankName: bankName,
+        isHistoryExport: isHistoryExport
       },
       (resp) => {
         progressBox.style.display = 'none';
